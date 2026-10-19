@@ -565,6 +565,75 @@ async function substitutionForDelta({
 }
 
 /**
+ * Demand the net-delta arithmetic cannot see.
+ *
+ * `reconcileStock` works from `netVariantDelta`, which cancels a variant out
+ * entirely when the same units leave and come back — and `netVariantDelta`
+ * deletes a zero entry rather than keeping it. So the "repair" amendment, where
+ * an operator removes a stuck line and re-adds THE SAME item to make the system
+ * try again, produces an empty delta for that variant: the reconciler never
+ * asks stock for it, never reaches the rewig fallback, and never re-judges the
+ * made-to-order flag. The change commits, the history shows it, and nothing
+ * whatsoever happened to the stock behind the line.
+ *
+ * That is the one case this pass covers: a variant the operator DID touch at
+ * line level (a line of it was removed, or a new line of it added) whose net
+ * delta is zero, and which the order does not actually hold or own. The
+ * shortfall is handed to the same draw → rewig → pre-order chain every other
+ * demand goes through.
+ *
+ * Deliberately narrow. A variant the amendment never touched is left exactly
+ * as it was — a delivery-only change must not re-read an untouched back-order,
+ * and a legacy order with no reservation ledger must not be re-read as one
+ * giant pre-order. A variant with a non-zero delta already has its own
+ * iteration; only the entries the map dropped are rebuilt here.
+ *
+ * @returns {Promise<Array<[string, number]>>} [variant_id, units still owed]
+ */
+async function zeroDeltaShortfalls({
+  client,
+  brand,
+  order,
+  plan,
+  location_id,
+  revenueRecognised,
+}) {
+  if (!location_id) return [];
+  const touched = new Set();
+  for (const b of plan.beforeLines) {
+    if (!b.variant_id) continue;
+    // Removed: no surviving line claims it as its source.
+    if (!plan.afterLines.some((a) => a._source_line_id === b.line_id)) {
+      touched.add(b.variant_id);
+    }
+  }
+  for (const a of plan.afterLines) {
+    // Added: a line born on this amendment.
+    if (a.variant_id && !a._source_line_id) touched.add(a.variant_id);
+  }
+
+  const out = [];
+  for (const variant_id of touched) {
+    if (plan.stockDelta.has(variant_id)) continue; // the delta loop owns it
+    const demand = plan.afterLines
+      .filter((l) => l.variant_id === variant_id)
+      .reduce((n, l) => n + (Number(l.quantity) || 0), 0);
+    if (demand <= 0) continue; // removed outright — nothing to fill
+    const claimed = await claimedByOrder({
+      client,
+      brand,
+      variant_id,
+      location_id,
+      order_id: order.order_id,
+      revenueRecognised,
+    });
+    const owed = demand - claimed;
+    if (owed > 0) out.push([variant_id, owed]);
+  }
+  return out;
+}
+
+/**
  * Does the order now really hold (or own) what its lines promise for this
  * variant at this location?
  *
@@ -697,7 +766,20 @@ async function buildWarnings({ client, brand, order, plan, revenueRecognised }) 
   const short = [];
   const substitutions = [];
   if (loc) {
-    for (const [variant_id, delta] of plan.stockDelta) {
+    // Same work list the commit builds: the net deltas, plus the demand that
+    // nets to zero and would otherwise be invisible (zeroDeltaShortfalls).
+    const demands = [
+      ...plan.stockDelta,
+      ...(await zeroDeltaShortfalls({
+        client,
+        brand,
+        order,
+        plan,
+        location_id: loc.location_id,
+        revenueRecognised,
+      })),
+    ];
+    for (const [variant_id, delta] of demands) {
       if (delta <= 0) continue;
       const level = await stockRepo.levelFor({
         client,
@@ -1368,13 +1450,32 @@ async function reconcileStock({
   // Care & Accessories (PR 2): which of the variants this amendment touches
   // are retail SKUs. Retail is STOCK-ONLY — an amendment shortfall on a care
   // item must fail loudly, never become a pre-order or a rewig resize.
+  // The work list: every net delta, plus the demand net-delta arithmetic drops
+  // on the floor (a line removed and the same variant re-added). Entries from
+  // the second list are never also in the first — zeroDeltaShortfalls skips any
+  // variant the map still carries — so no variant is drawn for twice.
+  const netZero = await zeroDeltaShortfalls({
+    client,
+    brand,
+    order,
+    plan,
+    location_id: loc.location_id,
+    revenueRecognised,
+  });
+  const demands = [...plan.stockDelta, ...netZero];
+  // A net-zero line's cost is already on the books: on a paid order the
+  // order.paid journal posted COGS for every line, pre-orders included, and the
+  // `sale` movement is GL-excluded. Drawing it here is the physical half only —
+  // adding its cost to the amendment journal would post the same unit twice.
+  const netZeroIds = new Set(netZero.map(([variant_id]) => variant_id));
+
   const retailIds = await retailResolver.retailVariantIds({
     client,
     brand,
-    variant_ids: [...plan.stockDelta.keys()],
+    variant_ids: demands.map(([variant_id]) => variant_id),
   });
 
-  for (const [variant_id, delta] of plan.stockDelta) {
+  for (const [variant_id, delta] of demands) {
     if (delta < 0) {
       let toGiveBack = Math.abs(delta);
       if (revenueRecognised) {
@@ -1511,6 +1612,16 @@ async function reconcileStock({
             variant_id: substitution.variant_id,
             note: `Rewig substitution: fulfil from ${substitution.product_name} (${substitution.sku}) — resize to ${l.variant_label_snapshot || "the ordered size"}.`,
           });
+          // The Studio job opened for this line still names the ORDERED size.
+          // Its assignment gate asks whether the order drew or holds a unit of
+          // the job's own variant, so a job left on the empty size refuses the
+          // stylist while the donor unit sits on the shelf.
+          await serviceJobsRepo.repointJobsForLine({
+            client,
+            brand,
+            line_id: lineId,
+            variant_id: substitution.variant_id,
+          });
           // Keep the in-memory rows in step: the made-to-order verdict below
           // and any later read of this plan must see the unit really drawn.
           l.product_id = substitution.product_id;
@@ -1539,7 +1650,9 @@ async function reconcileStock({
           quantity: qty,
           ...(substitution ? { ordered_variant_id: variant_id } : {}),
         });
-        if (unitCost) cogsAdded = cogsAdded.plus(money(unitCost).times(qty));
+        if (unitCost && !netZeroIds.has(variant_id)) {
+          cogsAdded = cogsAdded.plus(money(unitCost).times(qty));
+        }
       } else {
         out.reserved.push({
           variant_id: drawnVariantId,

@@ -143,8 +143,29 @@ reason matters:
 - bumping the same variant from 1 to 3 is a single `+2` — doing it per line
   would release 1 and re-reserve 3, which **fails on the last unit on the
   shelf** when all the order actually needs is two more;
-- re-adding the identical variant as a "new" line nets to zero and moves
-  nothing.
+- re-adding the identical variant as a "new" line nets to zero, so **no units
+  move** — the shelf is left exactly as it was rather than being churned.
+
+### The demand a zero net delta hides
+
+"No units move" is right for stock and wrong for the line. `netVariantDelta()`
+deletes a zero entry rather than keeping it, so the variant never reached the
+reconciler's work list at all: stock was never asked, the adjacency fallback
+below was never reached, and the made-to-order flag was never re-judged. That is
+exactly the shape of the **repair amendment** — an operator whose line will not
+assign removes it and adds the same item straight back to make the system try
+again — and it did nothing, however many times it was run, with the adjacent
+size sitting in stock.
+
+`zeroDeltaShortfalls()` rebuilds those dropped entries before the loop runs: for
+a variant the operator **did** touch at line level (a line of it removed, or a
+new line of it added) whose net delta is zero, it asks the ledger what the order
+actually holds or owns and hands any shortfall to the same draw → rewig →
+pre-order chain as every other demand. It is deliberately narrow — a variant the
+amendment never touched is left alone, so a delivery-only change still re-reads
+nothing — and it can never double-draw, because a variant the delta map still
+carries is skipped. The preview builds the same list, so what the operator is
+shown is what runs.
 
 Nothing in the reconciliation may fail the amendment. A unit that can't be found
 becomes a **pre-order** line (exactly as it would at checkout) plus a warning on
@@ -168,6 +189,12 @@ When it fires:
   at it (`repointLineVariant` + a resize note) so the picklist, payment-time
   deduction, COGS and a later cancellation's release all follow the SKU that
   actually left the shelf — the customer's snapshot still reads her size;
+- **any still-open Studio job behind that line is re-pointed with it**
+  (`service_jobs.repointJobsForLine`). The Studio's assignment gate asks whether
+  the order drew or holds a unit of *the job's own* variant, so a job left on
+  the ordered (empty) size goes on refusing the stylist with the donor unit
+  already drawn. Done and void jobs are never moved: their variant records which
+  wig was really worked on;
 - the preview warns `REWIG_SUBSTITUTION` instead of `STOCK_SHORT`, so what the
   operator is shown is what runs;
 - it refuses to substitute a line that this order **partly holds on the ordered

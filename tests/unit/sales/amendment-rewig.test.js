@@ -123,6 +123,7 @@ jest.mock("../../../src/modules/logistics/logistics.repo", () => ({
 jest.mock("../../../src/modules/service_jobs/service-jobs.repo", () => ({
   jobsForLines: jest.fn(async () => []),
   setServiceJobStatus: jest.fn(),
+  repointJobsForLine: jest.fn(async () => []),
 }));
 jest.mock("../../../src/modules/accounting/accounting.repo", () => ({
   findEntryBySource: jest.fn(async () => null),
@@ -139,6 +140,7 @@ const stockService = require("../../../src/modules/stock/stock.service");
 const stockRepo = require("../../../src/modules/stock/stock.repo");
 const rewigRepo = require("../../../src/modules/catalogue/styled_variants.repo");
 const accountingRepo = require("../../../src/modules/accounting/accounting.repo");
+const serviceJobsRepo = require("../../../src/modules/service_jobs/service-jobs.repo");
 const service = require("../../../src/modules/sales/amendment.service");
 
 const BRAND = "pixiegirl";
@@ -710,5 +712,129 @@ describe("a line already fulfilled from a sibling base stays coherent", () => {
     ).toEqual([VAR_L]);
     expect(held[VAR_L]).toBe(0);
     expect(res.stock.released).toEqual([{ variant_id: VAR_L, quantity: 1 }]);
+  });
+});
+
+// ── The "repair" amendment: same item taken off and put back ─
+
+describe("a change that re-adds the same out-of-stock item", () => {
+  /**
+   * The reported bug, from the shop floor: an Extra Large sold as a pre-order
+   * would not assign to a stylist, so the operator opened Change Order, removed
+   * the line and added THE SAME item back — twice — to make the system try
+   * again. Nothing happened either time, with ten of the adjacent size on the
+   * shelf.
+   *
+   * It is not stubbornness: both halves of the change cancel out, and the
+   * reconciler works from the NET per-variant delta, which deletes a zero
+   * entry. The variant never appeared in its work list at all, so stock was
+   * never asked, the rewig fallback was never reached, and the line stayed
+   * exactly as stuck as it was.
+   */
+  const READD_SAME_S = {
+    lines: [
+      {
+        variant_id: VAR_S,
+        quantity: 1,
+        unit_price_ngn: 395000,
+        product_name_snapshot: "Nala Sleek Bangs",
+        variant_label_snapshot: "Small",
+        sku_snapshot: "PXG-S",
+        styled_id: STYLED,
+        line_kind: "styled",
+      },
+    ],
+    order_type: "walk_in",
+    reason: "Trying again — it would not assign to a stylist",
+    reason_category: "stock_substitution",
+    acknowledge_warnings: true,
+    notify_customer: false,
+  };
+
+  test("the preview promises the adjacent size rather than silence", async () => {
+    const plan = await preview(READD_SAME_S);
+
+    const codes = plan.warnings.map((w) => w.code);
+    expect(codes).toContain("REWIG_SUBSTITUTION");
+    expect(codes).not.toContain("STOCK_SHORT");
+    expect(
+      plan.warnings.find((w) => w.code === "REWIG_SUBSTITUTION").details[0],
+    ).toMatchObject({ sku: "PXG-L", quantity: 1 });
+  });
+
+  test("the commit reaches for the sibling instead of doing nothing", async () => {
+    const res = await amend(READD_SAME_S);
+
+    // The ordered size first, then the one size away — the placement chain,
+    // reached at last on a net-zero change.
+    expect(reservedVariants()).toEqual([VAR_S, VAR_L]);
+    expect(res.stock.substituted).toHaveLength(1);
+    expect(res.stock.substituted[0]).toMatchObject({
+      variant_id: VAR_L,
+      ordered_variant_id: VAR_S,
+      sku: "PXG-L",
+    });
+    expect(res.stock.preorder).toEqual([]);
+    expect(held[VAR_L]).toBe(1);
+  });
+
+  test("the Studio job follows the unit, not the size that was ordered", async () => {
+    // The whole point of the repair: the job refused the stylist because it
+    // named the empty size. Re-pointing the line without re-pointing the job
+    // would leave it refusing with the donor unit drawn.
+    await amend(READD_SAME_S);
+
+    expect(serviceJobsRepo.repointJobsForLine).toHaveBeenCalledWith(
+      expect.objectContaining({ brand: BRAND, variant_id: VAR_L }),
+    );
+  });
+
+  test("a change that touches no line still moves no stock", async () => {
+    // The guard on the new pass: it only looks at variants the operator really
+    // touched. A delivery-only change must stay delivery-only.
+    await amend({
+      lines: [{ line_id: "line-S", quantity: 1, unit_price_ngn: 395000 }],
+      shipping_fee_ngn: 4500,
+      reason: "Courier charge corrected",
+      reason_category: "delivery_change",
+      acknowledge_warnings: true,
+    });
+
+    expect(stockService.reserveForOrder).not.toHaveBeenCalled();
+    expect(repo.repointLineVariant).not.toHaveBeenCalled();
+    expect(serviceJobsRepo.repointJobsForLine).not.toHaveBeenCalled();
+  });
+
+  test("on a paid order it draws the unit without posting its cost again", async () => {
+    // order.paid already posted COGS for the line, pre-order or not, and the
+    // `sale` movement is GL-excluded. Taking the line off and putting it back
+    // changes nothing on the books, so the amendment journal must add no COGS.
+    accountingRepo.findEntryBySource.mockResolvedValue({ entry_id: "je-sale" });
+    repo.findById.mockImplementation(async () =>
+      orderWithSThatPreordered({
+        status: "paid",
+        amount_paid_ngn: "395000.00",
+        fully_paid_at: "2026-09-01T10:00:00Z",
+      }),
+    );
+
+    const res = await amend(READD_SAME_S);
+
+    expect(
+      stockService.deductForSale.mock.calls.map((c) => c[0].variant_id),
+    ).toEqual([VAR_S, VAR_L]);
+    expect(res.stock.substituted[0].sku).toBe("PXG-L");
+    expect(res.stock.cogs_added_ngn).toBe("0.00");
+  });
+
+  test("when no sibling can cover it, it is still an honest pre-order", async () => {
+    world({ onHand: { [VAR_S]: 0, [VAR_L]: 0 }, donor: null });
+
+    const res = await amend(READD_SAME_S);
+
+    expect(res.stock.substituted).toEqual([]);
+    expect(res.stock.preorder).toEqual([
+      expect.objectContaining({ variant_id: VAR_S, quantity: 1 }),
+    ]);
   });
 });

@@ -19,6 +19,8 @@ jest.mock("../../../src/modules/sales/sales.repo", () => ({
   resolvePreorderLines: jest.fn(),
   recomputeOrderPreorderState: jest.fn(),
   clearShortfallForVariant: jest.fn(),
+  variantsWithOpenPreorders: jest.fn(async () => []),
+  variantsStockedForSiblingPreorders: jest.fn(async () => []),
 }));
 jest.mock("../../../src/modules/stock/stock.repo", () => ({
   getDefaultLocation: jest.fn(),
@@ -42,15 +44,20 @@ jest.mock("../../../src/modules/catalogue/styled_variants.repo", () => ({
 jest.mock("../../../src/modules/catalogue/rewig.service", () => ({
   pickRewigDonorProductId: jest.fn(),
 }));
+jest.mock("../../../src/modules/service_jobs/service-jobs.repo", () => ({
+  repointJobsForLine: jest.fn(async () => []),
+}));
 
 const salesRepo = require("../../../src/modules/sales/sales.repo");
 const stockRepo = require("../../../src/modules/stock/stock.repo");
 const stockService = require("../../../src/modules/stock/stock.service");
 const events = require("../../../src/modules/sales/sales.events");
 const styledVariantsRepo = require("../../../src/modules/catalogue/styled_variants.repo");
+const serviceJobsRepo = require("../../../src/modules/service_jobs/service-jobs.repo");
 const rewigService = require("../../../src/modules/catalogue/rewig.service");
 const {
   allocateForVariant,
+  allocateForBrand,
 } = require("../../../src/modules/sales/preorder-allocation.service");
 
 const BRAND = "pixiegirl";
@@ -351,5 +358,116 @@ describe("allocateForVariant — rewig adjacency overflow", () => {
 
     expect(salesRepo.openPreorderLinesForProducts).not.toHaveBeenCalled();
     expect(r.allocated).toBe(false);
+  });
+});
+
+// ── The sweep's second half ──────────────────────────────────
+
+describe("the reconcile sweep can actually reach the rewig overflow", () => {
+  /**
+   * The gap this covers: the overflow pass is keyed on the variant whose stock
+   * has ARRIVED, but the sweep only ever walked variants with pre-orders of
+   * their own — which have no spare pool by definition, so `allocateForVariant`
+   * returned at `pool <= 0` before the overflow could run. A Large sitting in
+   * stock while the Extra Large beside it was on back-order was unreachable by
+   * any sweep: only a fresh receipt of that Large could fire the substitution,
+   * and the deploy-time reconcile was a no-op for every substitution case.
+   */
+  beforeEach(() => {
+    stockRepo.getDefaultLocation.mockResolvedValue({ location_id: LOC });
+    stockRepo.lockLevel.mockResolvedValue(null); // nothing to allocate; the
+    // work list is what is under test here.
+  });
+
+  it("sweeps the variants HOLDING stock a sibling's pre-orders are waiting on", async () => {
+    salesRepo.variantsWithOpenPreorders.mockResolvedValue(["xl-variant"]);
+    salesRepo.variantsStockedForSiblingPreorders.mockResolvedValue([
+      "large-variant",
+    ]);
+
+    const r = await allocateForBrand({ brand: BRAND });
+
+    expect(r.variants_scanned).toBe(2);
+    expect(stockRepo.lockLevel).toHaveBeenCalledWith(
+      expect.objectContaining({ variant_id: "large-variant" }),
+    );
+  });
+
+  it("counts a variant once when it is on both lists", async () => {
+    salesRepo.variantsWithOpenPreorders.mockResolvedValue(["v1", "v2"]);
+    salesRepo.variantsStockedForSiblingPreorders.mockResolvedValue(["v2", "v3"]);
+
+    const r = await allocateForBrand({ brand: BRAND });
+
+    expect(r.variants_scanned).toBe(3);
+  });
+
+  it("still runs the primary pass when the donor lookup fails", async () => {
+    // A candidate lookup is an optimisation; it must never cost the sweep the
+    // pass that was already working.
+    salesRepo.variantsWithOpenPreorders.mockResolvedValue(["xl-variant"]);
+    salesRepo.variantsStockedForSiblingPreorders.mockRejectedValue(
+      new Error("relation styled_size_tiers does not exist"),
+    );
+
+    const r = await allocateForBrand({ brand: BRAND });
+
+    expect(r.ok).toBe(true);
+    expect(r.variants_scanned).toBe(1);
+  });
+});
+
+// ── The job behind a substituted line ────────────────────────
+
+describe("a substitution moves the Studio job with the unit", () => {
+  beforeEach(() => {
+    stockRepo.getDefaultLocation.mockResolvedValue({ location_id: LOC });
+    stockRepo.productIdForVariant.mockResolvedValue("origin-product-1");
+    stockRepo.netSoldForOrder.mockResolvedValue(0);
+    stockRepo.outstandingReservationForOrder.mockResolvedValue(0);
+    salesRepo.openPreorderLinesForVariant.mockResolvedValue([]);
+    salesRepo.recomputeOrderPreorderState.mockResolvedValue({});
+    styledVariantsRepo.getConfig.mockResolvedValue({
+      rewig_enabled: true,
+      rewig_mode: "automatic",
+      rewig_direction: "down_first",
+    });
+    styledVariantsRepo.listRewigSiblings.mockResolvedValue([
+      { product_id: "sibling-product-1", name: "Sibling XL", size_diff: 1, available: 0 },
+    ]);
+    rewigService.pickRewigDonorProductId.mockResolvedValue("origin-product-1");
+  });
+
+  it("re-points the open job at the variant actually drawn", async () => {
+    // Without this the line is filled and the job still names the empty size,
+    // so the Studio's assignment gate keeps refusing the stylist — with the
+    // donor unit already deducted.
+    stockRepo.lockLevel.mockResolvedValue({ on_hand: 10, reserved: 0, available: 10 });
+    salesRepo.openPreorderLinesForProducts.mockResolvedValue([
+      {
+        line_id: "line-xl",
+        order_id: "ORD-1",
+        variant_id: "xl-variant",
+        product_id: "sibling-product-1",
+        styled_id: null,
+        quantity: 1,
+        product_name_snapshot: "Classic Full Frontal — Extra Large",
+        unit_cost_ngn: "1000",
+        sales_channel: "storefront",
+        order_number: "FLH-SO-0267",
+        ordered_at: new Date().toISOString(),
+        is_paid: true,
+      },
+    ]);
+
+    await allocateForVariant({ brand: BRAND, variant_id: VARIANT, location_id: LOC });
+
+    expect(serviceJobsRepo.repointJobsForLine).toHaveBeenCalledWith(
+      expect.objectContaining({
+        brand: BRAND,
+        line_id: "line-xl",
+        variant_id: VARIANT,
+      }),
+    );
   });
 });

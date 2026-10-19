@@ -73,8 +73,21 @@ invariant `reserved ≤ on_hand` true for both the draw and the reserve.
   allocator sees committed on-hand and its draws never bloat or roll back the
   goods receipt.
 - **Safety net / backfill** — `scripts/backfill-preorder-allocations.js`
-  (`npm run backfill:preorder-allocations`) sweeps every variant that still has
-  an open pre-order and applies whatever stock is available, brand by brand. It
+  (`npm run backfill:preorder-allocations`) sweeps, brand by brand, every variant
+  that still has an open pre-order **and** every variant *holding* stock that a
+  size-adjacent sibling's pre-orders could be filled from
+  (`sales.repo.variantsStockedForSiblingPreorders`), then applies whatever stock
+  is available. The second list is what makes the **rewig overflow** (below)
+  reachable from a sweep at all: the overflow is keyed on the variant whose
+  stock has *arrived*, and a variant with pre-orders of its own has no spare
+  pool by definition — so a sweep built only from the first list always hit
+  `pool <= 0` and returned before the overflow could run. A Large sitting on the
+  shelf while the Extra Large beside it was on back-order was therefore
+  unreachable by any sweep; only a fresh receipt of that Large fired the
+  substitution. The donor list is a *candidate* list only —
+  `allocateForVariant` re-runs the whole rewig decision (master switch, mode,
+  per-listing override, direction, whole-line-only), so a candidate the brand's
+  config would not substitute is simply a no-op. It
   is wired into the production deploy (`.github/workflows/ci.yml`, right after
   migrations) so **every deploy reconciles** anything the live path missed —
   history from before this feature, or an event dropped while the worker was
@@ -83,6 +96,27 @@ invariant `reserved ≤ on_hand` true for both the draw and the reserve.
   `shared.preorder_allocation_runs` (so `hasEverRun` distinguishes the first
   historical backfill from a routine reconcile). Sweeps are silent — no customer
   email, no ops storm; the live path owns the ops/sales notification.
+
+## Rewig overflow — arriving stock can fill the size next to it
+
+Once a variant's own pre-orders are covered, whatever is **left** of the
+arriving pool is offered to the pre-orders of **size-adjacent sibling** bases
+(`allocateRewigOverflow`), using the same donor decision every other rewig path
+shares (`catalogue/rewig.service.pickRewigDonorProductId`) — so this can never
+fulfil a substitution the brand's Rewig config wouldn't otherwise allow. It is
+**whole-line only**, the same rule as at checkout: a partial fill is not a
+substitution, it is a pre-order with extra steps. A line already partly sourced
+from its own variant keeps waiting for the rest of that stock rather than being
+spliced across two donors.
+
+A substitution re-points the order line at the donor SKU — and with it **any
+still-open Studio job** behind that line (`service_jobs.repointJobsForLine`).
+The job matters: the Studio's assignment gate asks whether the order drew or
+holds a unit of **the job's own variant**, so a job left pinned to the ordered
+(empty) size keeps refusing the stylist with the donor unit already drawn. Done
+and void jobs are never moved — their variant records which wig was actually
+worked on, and a line with a unit already drawn or held is excluded from
+substitution anyway.
 
 ## Telling the customer — the email-only button
 

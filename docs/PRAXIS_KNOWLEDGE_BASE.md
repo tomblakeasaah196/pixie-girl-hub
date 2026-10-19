@@ -927,7 +927,19 @@ Girl only, while switched on in Config) · **Categories** · **Collections** ·
   wrong size unresized — and the change screen says the item will be resized
   rather than pre-ordered. An order that was a pre-order **stops being one** as
   soon as a change puts its units on the shelf (or a change tops up what it was
-  still short of).
+  still short of), and any Studio job already open for that line is moved onto
+  the sibling SKU too — so the job stops refusing the stylist with
+  "this hair isn't in stock".
+- *A line won't assign to a stylist, so I removed it and added the same item
+  back — nothing happened. Why?* That used to be a genuine dead end: taking an
+  item off and putting the identical item back cancels out, and the change
+  screen reconciles stock from the **net** change per size, so there was nothing
+  for it to act on — no stock was asked for, and the adjacency substitution was
+  never reached. It now works: a repeat of the same item is re-checked against
+  the shelf and filled from an adjacent size when one can cover it. If the size
+  ordered **and** the sizes either side of it are all empty, the honest answer is
+  still a pre-order — receive the stock in **Stock → Goods Reception** and the
+  waiting order is filled automatically on arrival.
 - *The screen says units are in stock but the order still pre-ordered — why?*
   Stock only counts locations marked **available for storefront** (Stock →
   Locations), and a sale reserves against a single location. Stock parked at a

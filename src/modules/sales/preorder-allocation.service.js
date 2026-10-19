@@ -45,6 +45,7 @@ const repo = require("./sales.repo");
 const stockRepo = require("../stock/stock.repo");
 const styledVariantsRepo = require("../catalogue/styled_variants.repo");
 const rewigService = require("../catalogue/rewig.service");
+const serviceJobsRepo = require("../service_jobs/service-jobs.repo");
 const stockService = require("../stock/stock.service");
 const events = require("./sales.events");
 const { logger } = require("../../config/logger");
@@ -456,6 +457,16 @@ async function allocateRewigOverflow({
         variant_id,
         note,
       });
+      // A pre-order far enough along to have opened its Studio job carries that
+      // job on the ORDERED size. The Studio's assignment gate reads the job's
+      // own variant, so without this the substitution fills the line and the
+      // job still refuses the stylist — the donor unit drawn and unreachable.
+      await serviceJobsRepo.repointJobsForLine({
+        client,
+        brand,
+        line_id: l.line_id,
+        variant_id,
+      });
 
       if (order.is_paid) {
         await stockService.deductForSale({
@@ -551,10 +562,24 @@ async function allocateForBrand({
   let errNote = null;
 
   try {
-    const variants = await repo.variantsWithOpenPreorders({
-      client: null,
-      brand,
-    });
+    // Both sides of a substitution. Variants with pre-orders of their own are
+    // the primary pass; variants HOLDING stock an adjacent size is waiting on
+    // are what makes the rewig overflow reachable from a sweep at all (without
+    // them the sweep only ever sees empty pools and the overflow never runs).
+    const [waiting, donors] = await Promise.all([
+      repo.variantsWithOpenPreorders({ client: null, brand }),
+      repo
+        .variantsStockedForSiblingPreorders({ client: null, brand })
+        .catch((err) => {
+          // A candidate lookup must never cost the sweep its primary pass.
+          logger.warn(
+            { err: err.message, brand },
+            "preorder allocation: rewig donor candidates unavailable",
+          );
+          return [];
+        }),
+    ]);
+    const variants = [...new Set([...waiting, ...donors])];
     totals.variants_scanned = variants.length;
     for (const variant_id of variants) {
       try {

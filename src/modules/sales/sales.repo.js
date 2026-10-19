@@ -1798,6 +1798,61 @@ async function variantsWithOpenPreorders({ client, brand }) {
   return rows.map((r) => r.variant_id);
 }
 
+/**
+ * Variants that HOLD stock a size-adjacent sibling's pre-orders could be
+ * filled from — the other half of the reconcile sweep's work list.
+ *
+ * The rewig overflow pass (000393) is keyed on the variant whose stock has
+ * ARRIVED: give it the arriving pool and it spends what is left on adjacent
+ * sizes' pre-orders. The live receipt path hands it exactly that variant. The
+ * deploy/backfill sweep did not: it walked `variantsWithOpenPreorders`, so the
+ * only variants it ever passed in were ones with pre-orders OF THEIR OWN —
+ * which by definition have no spare pool — and `allocateForVariant` returned at
+ * `pool <= 0` before the overflow could run. A Large sitting in stock while the
+ * Extra Large beside it was on back-order was therefore unreachable by any
+ * sweep: only a fresh receipt of that Large could have fired the substitution.
+ *
+ * This finds the donor side: a variant with units available whose product is
+ * rewig-eligible and exactly one size away from a product that has an open
+ * pre-order line on a live order. It is a CANDIDATE list, nothing more —
+ * `allocateForVariant` re-runs the whole rewig decision (master switch, mode,
+ * per-listing override, direction, whole-line-only) inside its own transaction,
+ * so a candidate the brand's config would not substitute is simply a no-op.
+ */
+async function variantsStockedForSiblingPreorders({ client, brand }) {
+  const { rows } = await ex(client)(
+    `SELECT DISTINCT sl.variant_id
+       FROM ${t(brand, "stock_levels")} sl
+       JOIN ${t(brand, "product_variants")} pv
+         ON pv.variant_id = sl.variant_id AND pv.is_active = true
+       JOIN ${t(brand, "stock_locations")} loc
+         ON loc.location_id = sl.location_id AND loc.is_active = true
+       JOIN ${t(brand, "products")} donor
+         ON donor.product_id = pv.product_id
+        AND donor.is_deleted = false
+        AND donor.rewig_eligible = true
+        AND donor.base_family_id IS NOT NULL
+       JOIN ${t(brand, "styled_size_tiers")} dt ON dt.size_code = donor.size_code
+       JOIN ${t(brand, "products")} waiting
+         ON waiting.base_family_id = donor.base_family_id
+        AND waiting.product_id <> donor.product_id
+        AND waiting.is_deleted = false
+        AND waiting.rewig_eligible = true
+       JOIN ${t(brand, "styled_size_tiers")} wt ON wt.size_code = waiting.size_code
+      WHERE sl.available > 0
+        AND ABS(dt.display_order - wt.display_order) = 1
+        AND EXISTS (
+              SELECT 1
+                FROM ${t(brand, "sales_order_lines")} sol
+                JOIN ${t(brand, "sales_orders")} so ON so.order_id = sol.order_id
+               WHERE sol.product_id = waiting.product_id
+                 AND sol.is_preorder = true
+                 AND so.status NOT IN ${PREORDER_DEAD_STATES_SQL}
+            )`,
+  );
+  return rows.map((r) => r.variant_id);
+}
+
 /** Clear the pre-order flag on lines that are now fully stock-backed (drawn for
  *  a paid order, reserved for an unpaid one). */
 async function resolvePreorderLines({ client, brand, line_ids }) {
@@ -1956,6 +2011,7 @@ module.exports = {
   openPreorderLinesForVariant,
   openPreorderLinesForProducts,
   variantsWithOpenPreorders,
+  variantsStockedForSiblingPreorders,
   resolvePreorderLines,
   recomputeOrderPreorderState,
   clearShortfallForVariant,

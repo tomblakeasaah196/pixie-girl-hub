@@ -10,6 +10,7 @@ import { useAuthStore } from "@/stores/auth";
 import { Particles } from "@/components/login/Particles";
 import { AuthModal } from "@/components/login/AuthModal";
 import { BootSplash } from "@/components/auth/BootSplash";
+import { postSignInTarget } from "@/lib/return-to";
 
 /**
  * The logged-out command-center door (canon §3). A living brand hero —
@@ -40,7 +41,9 @@ export function LoginPage() {
   useEffect(() => {
     if (status !== "authed") return;
     const multi = user?.isCeo || (user?.availableBusinesses.length ?? 0) > 1;
-    navigate(multi ? "/select-entity" : "/", { replace: true });
+    navigate(postSignInTarget() ?? (multi ? "/select-entity" : "/"), {
+      replace: true,
+    });
   }, [status, user, navigate]);
 
   const platform = branding.data?.platform;

@@ -88,7 +88,7 @@ const DETECTORS = [
           amount_ngn: inv.net_due_ngn || null,
           source_table: "invoices",
           source_id: inv.invoice_id,
-          drill_route: inv.invoice_id ? `/invoicing/${inv.invoice_id}` : "/invoicing",
+          drill_route: inv.invoice_id ? `/invoicing?invoice=${inv.invoice_id}` : "/invoicing",
           suppression_key: `overdue:${inv.invoice_id}`,
         };
       });
@@ -121,7 +121,7 @@ const DETECTORS = [
           amount_ngn: ic.amount_ngn || null,
           source_table: "intercompany_transactions",
           source_id: ic.ic_transaction_id,
-          drill_route: "/intercompany",
+          drill_route: "/accounting?tab=journals",
           suppression_key: `stale:${ic.ic_transaction_id}`,
         };
       });
@@ -186,7 +186,7 @@ const DETECTORS = [
           amount_ngn: expected.gt(0) ? expected.toFixed(2) : null,
           source_table: "service_jobs",
           source_id: job.job_id,
-          drill_route: job.job_id ? `/service-jobs?job=${job.job_id}` : "/service-jobs",
+          drill_route: job.job_id ? `/service-jobs?tab=board&job=${job.job_id}` : "/service-jobs",
           suppression_key: `no_sale:${job.job_id}`,
         };
       });
@@ -220,7 +220,7 @@ const DETECTORS = [
           amount_ngn: expected.gt(0) ? expected.toFixed(2) : null,
           source_table: "service_jobs",
           source_id: job.job_id,
-          drill_route: job.job_id ? `/service-jobs?job=${job.job_id}` : "/service-jobs",
+          drill_route: job.job_id ? `/service-jobs?tab=board&job=${job.job_id}` : "/service-jobs",
           suppression_key: `no_ic:${job.job_id}`,
         };
       });

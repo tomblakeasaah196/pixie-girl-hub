@@ -10,7 +10,7 @@
 const { query } = require("../config/database");
 const { getBroadcaster } = require("../realtime/emitter");
 const { ROOMS } = require("../realtime/rooms");
-const { deepLinkFor } = require("../shared/links/deep-links");
+const { deepLinkFor, withBrand } = require("../shared/links/deep-links");
 
 const VALID_PRIORITY = new Set(["low", "normal", "high", "urgent"]);
 
@@ -93,6 +93,12 @@ async function notify({
   );
   const notif = {
     id: rows[0].notification_id,
+    // The list rows' key, and what the click needs: the business to switch to
+    // and the record the link names.
+    notification_id: rows[0].notification_id,
+    business: business || null,
+    reference_type: reference_type || null,
+    reference_id: reference_id || null,
     type,
     title,
     body,
@@ -121,7 +127,11 @@ async function notify({
         user_id,
         title,
         body,
-        url: action_url || "/notifications",
+        // The RESOLVED link (an explicit action_url, else the record's deep
+        // link) — the bare action_url sent reference-only notices to
+        // /notifications — tagged with its business so the click opens it
+        // under the right one.
+        url: withBrand(link || "/notifications", business),
         tag: rows[0].notification_id,
       });
     }

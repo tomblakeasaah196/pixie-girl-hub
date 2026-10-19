@@ -41,16 +41,19 @@ const ROUTES = {
   expenses: (id) => `/expenses?expense=${id}`,
   purchase_order: (id) => `/purchasing?tab=purchase-orders&order=${id}`,
   purchase_orders: (id) => `/purchasing?tab=purchase-orders&order=${id}`,
-  price_change: (id) => `/pricing?change=${id}`,
-  intercompany_transaction: (id) => `/intercompany?transaction=${id}`,
+  price_change: (id) => `/pricing?tab=proposals&change=${id}`,
+  // No intercompany screen exists in the admin app: its approvals are decided
+  // in Org & Workflow → Pending, like every workflow without a page of its own.
+  intercompany_transaction: () => `/org-workflow?tab=pending`,
   sales_campaign: (id) => `/sales-campaigns/${id}`,
   // The workflow engine stores reference_table, so the plural table names have
   // to resolve too — an approval on a campaign or an advance must land on the
   // record, not nowhere.
   sales_campaigns: (id) => `/sales-campaigns/${id}`,
-  cash_advance: (id) => `/expenses?advance=${id}`,
-  cash_advances: (id) => `/expenses?advance=${id}`,
-  intercompany_transactions: (id) => `/intercompany?transaction=${id}`,
+  // Cash advances have no screen of their own either — decided in Pending.
+  cash_advance: () => `/org-workflow?tab=pending`,
+  cash_advances: () => `/org-workflow?tab=pending`,
+  intercompany_transactions: () => `/org-workflow?tab=pending`,
   social_content_plans: (id) => `/social?tab=calendar&plan=${id}`,
   // A requested USD exchange-rate change has no record screen of its own — the
   // pending request is shown (and decided) on Catalogue → Config.
@@ -69,11 +72,19 @@ const ROUTES = {
   crm_deal: (id) => `/crm/deals/${id}`,
   task: (id) => `/workspace?tab=tasks&task=${id}`,
   goal: (id) => `/workspace?tab=goals&goal=${id}`,
-  social_post: (id) => `/social?tab=board&post=${id}`,
+  // Social Studio's old Board tab is gone; posts live on the calendar.
+  social_post: (id) => `/social?tab=calendar&post=${id}`,
+  // Stylist payouts are approved from Stylists → Payouts (the workflow writes
+  // the schema-qualified table name, so that spelling resolves too).
+  stylist_payout: () => `/stylists?tab=Payouts`,
+  stylist_payouts: () => `/stylists?tab=Payouts`,
+  "shared.stylist_payouts": () => `/stylists?tab=Payouts`,
+  calendar_event: () => `/workspace?tab=calendar`,
+  calendar_events: () => `/workspace?tab=calendar`,
 
   // The generic approval instance — used when a workflow has no better home.
-  workflow_instance: (id) => `/org-workflow?tab=approvals&instance=${id}`,
-  workflow_instances: (id) => `/org-workflow?tab=approvals&instance=${id}`,
+  workflow_instance: (id) => `/org-workflow?tab=pending&instance=${id}`,
+  workflow_instances: (id) => `/org-workflow?tab=pending&instance=${id}`,
 };
 
 /** Human label for a reference type, for notification/task copy. */
@@ -108,6 +119,26 @@ function deepLinkFor(reference_type, reference_id) {
   }
 }
 
+/**
+ * The same link, carrying the business it belongs to: `?brand=<key>`.
+ *
+ * A notification is about ONE business's record, but the admin app fetches
+ * with whichever business is active — so a Faitlyn order opened while the app
+ * sits on Pixie Girl loaded under the wrong business and showed an error.
+ * The app reads `?brand=`, switches to that business (when the user may see
+ * it), then drops the param. Only app-relative links are tagged; one that
+ * already names a brand is left alone.
+ */
+function withBrand(url, business) {
+  if (!url || typeof url !== "string" || !url.startsWith("/")) return url;
+  if (!business || !/^[a-z][a-z0-9_]{1,40}$/.test(business)) return url;
+  const hashAt = url.indexOf("#");
+  const base = hashAt === -1 ? url : url.slice(0, hashAt);
+  const hash = hashAt === -1 ? "" : url.slice(hashAt);
+  if (/[?&]brand=/.test(base)) return url;
+  return `${base}${base.includes("?") ? "&" : "?"}brand=${business}${hash}`;
+}
+
 /** "stock adjustment" / "cash request" — falls back to the raw type. */
 function labelFor(reference_type) {
   if (!reference_type) return "record";
@@ -122,4 +153,11 @@ function hasDeepLink(reference_type) {
   );
 }
 
-module.exports = { deepLinkFor, labelFor, hasDeepLink, ROUTES, LABELS };
+module.exports = {
+  deepLinkFor,
+  withBrand,
+  labelFor,
+  hasDeepLink,
+  ROUTES,
+  LABELS,
+};

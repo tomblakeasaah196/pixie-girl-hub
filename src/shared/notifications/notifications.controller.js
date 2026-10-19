@@ -8,12 +8,23 @@
 const service = require("../../services/notifications.service");
 const { parsePagination } = require("../../utils/pagination");
 
+/**
+ * Which business's notifications a request covers. `all` spans every business
+ * the user has notifications in (plus those with no business) — the bell for
+ * someone who runs both businesses shows everything, labelled. Otherwise the
+ * named business, else the active one.
+ */
+function scopeOf(req, value) {
+  if (value === "all") return null;
+  return value || req.brand || null;
+}
+
 async function list(req, res) {
   const { page, page_size } = parsePagination(req.query);
   const r = await service.list({
     user_id: req.user.user_id,
     only_unread: req.query.unread === "true",
-    business: req.query.business || req.brand || null,
+    business: scopeOf(req, req.query.business),
     page,
     page_size,
   });
@@ -39,7 +50,7 @@ async function unreadCount(req, res) {
     data: {
       unread: await service.unreadCount({
         user_id: req.user.user_id,
-        business: req.query.business || req.brand || null,
+        business: scopeOf(req, req.query.business),
       }),
     },
   });
@@ -57,7 +68,7 @@ async function markAllRead(req, res) {
   res.json({
     data: await service.markAllRead({
       user_id: req.user.user_id,
-      business: req.body?.business || req.brand || null,
+      business: scopeOf(req, req.body?.business),
     }),
   });
 }

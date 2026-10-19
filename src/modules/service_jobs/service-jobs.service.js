@@ -427,7 +427,7 @@ async function requestSaleForJob({ brand, user, request_id, id }) {
   // product line so nobody accidentally bills the customer for their own hair.
   if (job.revenue_kind === "customer_own_hair")
     params.push(["service_only", "1"]);
-  const action_url = `/sales/quick-sale?${params
+  const action_url = `/sales?tab=quick-sale&${params
     .map(([k, v]) => `${k}=${encodeURIComponent(v)}`)
     .join("&")}`;
 

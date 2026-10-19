@@ -5,6 +5,8 @@
  */
 
 import { useNavigate } from "react-router-dom";
+import { useOpenBusinessLink } from "@/hooks/useBusinessLink";
+import { BusinessTag } from "@/components/notifications/BusinessTag";
 import {
   Bell,
   X,
@@ -76,12 +78,12 @@ function NotifItem({
   onNavigate,
 }: {
   n: AppNotification;
-  onNavigate: (url: string | null) => void;
+  onNavigate: (url: string | null, business: string | null) => void;
 }) {
   const markRead = useMarkRead();
   function handleClick() {
     if (!n.is_read) markRead.mutate(n.notification_id);
-    onNavigate(n.action_url);
+    onNavigate(n.action_url, n.business);
   }
   return (
     <button
@@ -117,8 +119,9 @@ function NotifItem({
             {n.body}
           </p>
         )}
-        <p className="text-[10px] text-text-faint mt-1">
+        <p className="flex items-center gap-2 text-[10px] text-text-faint mt-1">
           {relTime(n.created_at)}
+          <BusinessTag businessKey={n.business} />
         </p>
       </div>
     </button>
@@ -133,6 +136,7 @@ interface Props {
 
 export function NotificationsPanel({ onClose }: Props) {
   const navigate = useNavigate();
+  const openLink = useOpenBusinessLink();
   const { data, isLoading } = useNotifFeed();
   const markAll = useMarkAllRead();
 
@@ -141,9 +145,9 @@ export function NotificationsPanel({ onClose }: Props) {
   const today = all.filter((n) => isToday(n.created_at));
   const earlier = all.filter((n) => !isToday(n.created_at));
 
-  function handleNavigate(url: string | null) {
+  function handleNavigate(url: string | null, business: string | null) {
     onClose();
-    navigate(url ?? "/notifications");
+    openLink(url, business);
   }
 
   return (

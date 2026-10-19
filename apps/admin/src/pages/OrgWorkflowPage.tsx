@@ -70,6 +70,7 @@ import {
   RECORD_SCOPE_LABELS,
 } from "@/lib/access-api";
 import { useBusinessStore } from "@/stores/business";
+import { useDeepLinkedRecord } from "@/hooks/useDeepLinkedRecord";
 import {
   moduleLabel,
   moduleDescription,
@@ -3383,6 +3384,14 @@ function PendingTab({ canAct }: { canAct: boolean }) {
   });
 
   const instances = Array.isArray(data) ? data : [];
+
+  // An approval notification links here with `&instance=<id>` — open it.
+  useDeepLinkedRecord<WorkflowInstance>(
+    "instance",
+    instances,
+    (w) => w.instance_id,
+    setSelectedInstance,
+  );
 
   const statusTone: Record<string, Tone> = {
     pending: "warn",

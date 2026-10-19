@@ -197,7 +197,7 @@ async function raise({ category, row: r }) {
       amount_ngn: r.amount_ngn || null,
       source_table: "invoices",
       source_id: r.invoice_id || null,
-      drill_route: r.invoice_id ? `/invoicing/${r.invoice_id}` : "/invoicing",
+      drill_route: r.invoice_id ? `/invoicing?invoice=${r.invoice_id}` : "/invoicing",
       suppression_key: r.suppression_key,
     }),
     intercompany: () => ({
@@ -216,7 +216,7 @@ async function raise({ category, row: r }) {
       amount_ngn: r.amount_ngn || null,
       source_table: "intercompany_transactions",
       source_id: r.ic_transaction_id || null,
-      drill_route: "/intercompany",
+      drill_route: "/accounting?tab=journals",
       suppression_key: r.suppression_key,
     }),
     attendance: () => ({
@@ -273,7 +273,7 @@ async function raise({ category, row: r }) {
       source_table: "service_jobs",
       source_id: r.service_job_id || null,
       drill_route: r.service_job_id
-        ? `/service-jobs?job=${r.service_job_id}`
+        ? `/service-jobs?tab=board&job=${r.service_job_id}`
         : "/service-jobs",
       suppression_key: r.suppression_key,
     }),

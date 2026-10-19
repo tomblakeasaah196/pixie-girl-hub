@@ -108,7 +108,7 @@ describe("ring fanout", () => {
     ]);
   });
 
-  it("carries the answer + decline deep links and a short TTL", async () => {
+  it("carries the answer + decline deep links (with the call's business) and a short TTL", async () => {
     events.emit("call.ringing", { ...RING, scope: "brand" });
     await flush();
 
@@ -118,10 +118,10 @@ describe("ring fanout", () => {
     expect(arg.require_interaction).toBe(true);
     expect(arg.tag).toBe("pgh-call-call-1");
     expect(arg.data.answer_url).toBe(
-      "/smartcomm?channel=chan-1&answer_call=call-1",
+      "/smartcomm?channel=chan-1&answer_call=call-1&brand=pixiegirl",
     );
     expect(arg.data.decline_url).toBe(
-      "/smartcomm?channel=chan-1&decline_call=call-1",
+      "/smartcomm?channel=chan-1&decline_call=call-1&brand=pixiegirl",
     );
     expect(arg.actions.map((a) => a.action)).toEqual(["answer", "decline"]);
   });

@@ -210,14 +210,17 @@ function useIsMultiBrand(): boolean {
 }
 
 /**
- * The business key to filter notifications by.
- * Single-brand users: active brand key.
- * Multi-brand users: null (all businesses — total cross-brand count).
+ * The business scope for the bell, the inbox and the unread badge.
+ * Single-brand users: the active business.
+ * Multi-brand users: "all" — every business's notifications in one list, each
+ * labelled with its business; opening one switches to that business. (Omitting
+ * the param used to fall back to the ACTIVE business server-side, so the other
+ * business's notifications were silently hidden.)
  */
 export function useNotifBusiness(): string | null {
   const activeKey = useActiveBrand();
   const isMulti = useIsMultiBrand();
-  return isMulti ? null : activeKey;
+  return isMulti ? "all" : activeKey;
 }
 
 /** Paginated list (for the full /notifications page). */

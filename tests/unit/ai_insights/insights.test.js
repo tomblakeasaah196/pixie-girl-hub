@@ -48,7 +48,9 @@ describe("registry — invoicing/overdue detector", () => {
       amount_ngn: "125000.00",
       source_table: "invoices",
       source_id: "inv-1",
-      drill_route: "/invoicing/inv-1",
+      // /invoicing/<id> is not an admin route (it rendered the placeholder);
+      // the invoices list opens a record from ?invoice=.
+      drill_route: "/invoicing?invoice=inv-1",
       suppression_key: "overdue:inv-1",
     });
     expect(f.context.days_overdue).toBe(95);

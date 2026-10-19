@@ -1784,6 +1784,26 @@ async function openPreorderLinesForProducts({ client, brand, product_ids }) {
   return rows;
 }
 
+/**
+ * What a person needs to read a rewig substitution off the line: each
+ * variant's SKU, its product's name and its size label ('Large', 'Extra
+ * Large'). Keyed by variant_id; a variant that is gone is simply absent.
+ */
+async function variantSizeIdentities({ client, brand, variant_ids }) {
+  const ids = (variant_ids || []).filter(Boolean);
+  if (!ids.length) return new Map();
+  const { rows } = await ex(client)(
+    `SELECT v.variant_id, v.sku, p.name AS product_name,
+            COALESCE(st.label, p.size_code) AS size_label
+       FROM ${t(brand, "product_variants")} v
+       JOIN ${t(brand, "products")} p ON p.product_id = v.product_id
+       LEFT JOIN ${t(brand, "styled_size_tiers")} st ON st.size_code = p.size_code
+      WHERE v.variant_id = ANY($1::uuid[])`,
+    [ids],
+  );
+  return new Map(rows.map((r) => [r.variant_id, r]));
+}
+
 /** Distinct variants that still have at least one open pre-order line on a live
  *  order — the work list for the deploy/backfill reconcile sweep. */
 async function variantsWithOpenPreorders({ client, brand }) {
@@ -2011,6 +2031,7 @@ module.exports = {
   openPreorderLinesForVariant,
   openPreorderLinesForProducts,
   variantsWithOpenPreorders,
+  variantSizeIdentities,
   variantsStockedForSiblingPreorders,
   resolvePreorderLines,
   recomputeOrderPreorderState,

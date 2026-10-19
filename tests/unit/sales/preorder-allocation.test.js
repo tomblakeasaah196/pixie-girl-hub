@@ -21,6 +21,7 @@ jest.mock("../../../src/modules/sales/sales.repo", () => ({
   clearShortfallForVariant: jest.fn(),
   variantsWithOpenPreorders: jest.fn(async () => []),
   variantsStockedForSiblingPreorders: jest.fn(async () => []),
+  variantSizeIdentities: jest.fn(async () => new Map()),
 }));
 jest.mock("../../../src/modules/stock/stock.repo", () => ({
   getDefaultLocation: jest.fn(),
@@ -304,6 +305,40 @@ describe("allocateForVariant — rewig adjacency overflow", () => {
     );
     expect(r.units_deducted).toBe(4);
     expect(r.allocated).toBe(true);
+  });
+
+  it("tells the stylist which SKU to pull and exactly what size to resize it to", async () => {
+    stockRepo.lockLevel.mockResolvedValue({ on_hand: 10, reserved: 0, available: 10 });
+    salesRepo.openPreorderLinesForProducts.mockResolvedValue([
+      { ...siblingLine("C", "c1", 1), is_paid: true },
+    ]);
+    salesRepo.variantSizeIdentities.mockResolvedValueOnce(
+      new Map([
+        [VARIANT, { variant_id: VARIANT, sku: "FLH149N", product_name: "T3/12 Straight Pixie Wig - Large", size_label: "Large" }],
+        ["sibling-variant-1", { variant_id: "sibling-variant-1", sku: "FLH241N", product_name: "T3/12 Straight Pixie Wig - Extra Large", size_label: "Extra Large" }],
+      ]),
+    );
+
+    await allocateForVariant({ brand: BRAND, variant_id: VARIANT, location_id: LOC });
+
+    expect(salesRepo.repointLineVariant.mock.calls[0][0].note).toBe(
+      "Rewig substitution: fulfil from T3/12 Straight Pixie Wig - Large (FLH149N) — resize Large → Extra Large (ordered FLH241N).",
+    );
+  });
+
+  it("still writes a readable note when a variant's identity can't be found", async () => {
+    stockRepo.lockLevel.mockResolvedValue({ on_hand: 10, reserved: 0, available: 10 });
+    salesRepo.openPreorderLinesForProducts.mockResolvedValue([
+      { ...siblingLine("C", "c1", 1), is_paid: true },
+    ]);
+
+    await allocateForVariant({ brand: BRAND, variant_id: VARIANT, location_id: LOC });
+
+    const note = salesRepo.repointLineVariant.mock.calls[0][0].note;
+    expect(note).toBe(
+      "Rewig substitution: fulfil from an adjacent size — resize to the ordered size.",
+    );
+    expect(note).not.toMatch(/newly received|variant [0-9a-f-]{8}/);
   });
 
   it("never splits a line — a sibling pre-order bigger than the leftover pool stays a pre-order", async () => {

@@ -8,8 +8,10 @@
  * Customer Deposits 2400 as money held for the customer — the same model
  * Change Order uses for a downgrade — and `order.overpaid` is raised. Whether
  * it becomes a refund or credit against their next order is a Finance
- * decision, so this tells the people who can make it (accounting:edit holders
- * and the CEO), in the currency the customer paid.
+ * decision, so this tells the people who can make it: accounting:edit holders
+ * AND the executives (CEO, owner, COO). The executives are always told, so the
+ * decision never waits on a Finance team that isn't staffed. In the currency
+ * the customer paid.
  *
  * Durable (outbox, post-commit, deduped per payment) and best-effort: an alert
  * failure is logged, never thrown — the payment and the credit balance on the
@@ -41,6 +43,23 @@ function excessLabel(order, overpaid_ngn) {
   return `${paidCurrency.formatMoney(usd, order.display_currency)} (${ngnLabel})`;
 }
 
+/** Finance (accounting:edit) and the executives, each person once. */
+async function decisionMakers(brand) {
+  const [finance, executives] = await Promise.all([
+    grantsRepo.listUsersWithPermission({
+      business: brand,
+      module: "accounting",
+      action: "edit",
+    }),
+    grantsRepo.listExecutives({ business: brand }),
+  ]);
+  const byId = new Map();
+  for (const u of [...finance, ...executives]) {
+    if (u && u.user_id && !byId.has(u.user_id)) byId.set(u.user_id, u);
+  }
+  return [...byId.values()];
+}
+
 async function onOrderOverpaid({ brand, order_id, order_number, overpaid_ngn }) {
   if (!brand || !order_id || !overpaid_ngn) return;
   try {
@@ -48,11 +67,7 @@ async function onOrderOverpaid({ brand, order_id, order_number, overpaid_ngn }) 
     if (!order) return;
     const label = excessLabel(order, overpaid_ngn);
     const number = order.order_number || order_number || "An order";
-    const recipients = await grantsRepo.listUsersWithPermission({
-      business: brand,
-      module: "accounting",
-      action: "edit",
-    });
+    const recipients = await decisionMakers(brand);
     await Promise.all(
       recipients.map((r) =>
         notifications
@@ -77,7 +92,7 @@ async function onOrderOverpaid({ brand, order_id, order_number, overpaid_ngn }) 
     );
     logger.warn(
       { brand, order_id, overpaid_ngn, notified: recipients.length },
-      "order overpaid — finance notified",
+      "order overpaid — finance and executives notified",
     );
   } catch (err) {
     logger.error(
@@ -94,10 +109,10 @@ function register() {
   registered = true;
   outbox.register("order.overpaid", "overpayment-alert", onOrderOverpaid);
   logger.info(
-    "overpayment subscriber registered (outbox order.overpaid → finance notification)",
+    "overpayment subscriber registered (outbox order.overpaid → finance + executives)",
   );
 }
 
 register();
 
-module.exports = { register, onOrderOverpaid, excessLabel };
+module.exports = { register, onOrderOverpaid, excessLabel, decisionMakers };

@@ -384,11 +384,21 @@ Care & Accessories is on or orders are waiting) · **POS Reconciliation** ·
   to do unless they don't pay it.
 - *A customer paid more than the order total (paid twice, or a dollar payment
   well over the balance)?* The whole payment is recorded, the order shows an
-  **In credit** pill with the excess, and Finance (Accounting editors and the
-  CEO) get an **Overpayment on <order>** notification. The excess is the
-  customer's money held in **Customer Deposits 2400** — refund it, or keep it as
-  credit for their next order. A few cents over (rounding a dollar total) never
-  counts as an overpayment.
+  **In credit** pill with the excess, and Accounting editors **plus the
+  executives — the CEO, the owner and the COO (the `chief_operating_officer`
+  role)** get an **Overpayment on <order>** notification, so the decision never
+  waits on a Finance team that isn't staffed. The excess is the customer's money
+  held in **Customer Deposits 2400** — refund it, or keep it as credit for their
+  next order. A few cents over (rounding a dollar total) never counts as an
+  overpayment.
+- *An order shows ₦1,800 (or similar) "in credit" after a Nomba card payment?*
+  That was the Nomba fee the customer paid on top being counted as their
+  payment. New payments credit exactly the amount we charged — the fee stays
+  between Nomba and the customer and never shows on an invoice, receipt or
+  email. Orders from before the fix are corrected by an admin with
+  `npm run repair:gateway-charge-credits` (a dry run first; `-- --apply` to
+  repair). It only touches orders whose whole credit is that fee; anything else
+  is listed for the CEO/COO to decide.
 - *Why does a receipt or payment message show dollars?* Receipts, the "payment
   received" message and the "order paid" confirmation speak the currency the
   customer actually paid: a dollar order paid in dollars says "$249.99", with

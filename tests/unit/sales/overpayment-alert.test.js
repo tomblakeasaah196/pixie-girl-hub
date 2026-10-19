@@ -16,6 +16,8 @@ jest.mock("../../../src/shared/access/grants.repo", () => ({
     { user_id: "finance-1" },
     { user_id: "ceo-1" },
   ]),
+  // The CEO (also an accounting holder above) and the COO.
+  listExecutives: jest.fn(async () => [{ user_id: "ceo-1" }, { user_id: "coo-1" }]),
 }));
 jest.mock("../../../src/services/notifications.service", () => ({
   notify: jest.fn(async (n) => {
@@ -52,7 +54,13 @@ test("a USD order's excess is stated in dollars (with the Naira held) to account
     module: "accounting",
     action: "edit",
   });
-  expect(mockNotified).toHaveLength(2);
+  expect(grantsRepo.listExecutives).toHaveBeenCalledWith({ business: "faitlynhair" });
+  // Finance, the CEO and the COO — the CEO once, though both lists include them.
+  expect(mockNotified.map((n) => n.user_id).sort()).toEqual([
+    "ceo-1",
+    "coo-1",
+    "finance-1",
+  ]);
   expect(mockNotified[0]).toMatchObject({
     type: "order_overpaid",
     title: "Overpayment on FLH-SO-0200",
@@ -75,4 +83,14 @@ test("a vanished order sends nothing and never throws", async () => {
     sub.onOrderOverpaid({ brand: "faitlynhair", order_id: "gone", overpaid_ngn: "10.00" }),
   ).resolves.toBeUndefined();
   expect(mockNotified).toHaveLength(0);
+});
+
+test("with no Finance staff at all, the CEO and COO are still told", async () => {
+  grantsRepo.listUsersWithPermission.mockResolvedValueOnce([]);
+  mockOrder = { order_id: "ord-2", order_number: "FLH-SO-0267", display_currency: "NGN", fx_rate_used: "1" };
+
+  await sub.onOrderOverpaid({ brand: "faitlynhair", order_id: "ord-2", overpaid_ngn: "1800.00" });
+
+  expect(mockNotified.map((n) => n.user_id).sort()).toEqual(["ceo-1", "coo-1"]);
+  expect(mockNotified[0].body).toContain("₦1,800.00");
 });

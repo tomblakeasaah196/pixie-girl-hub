@@ -129,6 +129,33 @@ not our revenue, and it is never printed on an invoice, receipt or email.
 - Direct bank transfer, POS and cash never pass through the gateway, so no
   charge applies: paying exactly the order total marks it fully paid.
 
+#### Repairing credits from before the fix
+
+`npm run repair:gateway-charge-credits` (dry run; `-- --apply` to write;
+`REPAIR_BRAND=faitlynhair` to limit) lists every live order holding more than
+its total. An order is repaired only when its **whole** credit is, to the kobo,
+the Nomba fees credited on payments Nomba reported at its gross
+(`shared.webhook_log`). Per payment, in one transaction with the order locked:
+`amount_ngn −= fee`, `fee_ngn = 0`, and one idempotent journal
+(`payment_gateway_charge_repair:<payment_id>`):
+
+| Dr | Cr | Amount |
+|---|---|---|
+| 2400 Customer Deposits | 1140 Nomba settlement | the fee (never a deposit; Nomba kept it) |
+| 1140 Nomba settlement | 5513 Nomba fees | any schedule fee booked as ours at capture |
+
+The amount-paid trigger then lands the order on exactly its total. A real
+overpayment, a downgrade credit, a credit already refunded or used, a payment
+matched to a bank statement line, or one an invoice applied beyond its corrected
+amount is listed for the CEO/COO to decide and never touched. Silent: no email,
+event or notification. Rules and tests:
+`src/modules/sales/gateway-charge-repair.service.js`,
+`tests/unit/sales/gateway-charge-repair.test.js`.
+
+Overpayment alerts (`order.overpaid`) go to Accounting editors **and** the
+executives — CEO (`is_ceo`), `owner`, and the `chief_operating_officer` role —
+so a refund-or-credit decision never waits on an unstaffed Finance team.
+
 ### WhatsApp / staff-negotiated unpaid orders (unchanged)
 
 Zero-paid orders stay on the slow lane; their cancellation timing is a policy

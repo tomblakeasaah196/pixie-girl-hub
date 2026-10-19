@@ -109,6 +109,34 @@ async function listUsersWithPermission({ client, business, module, action }) {
   return rows;
 }
 
+/**
+ * The business's executives: everyone flagged `is_ceo`, holders of the
+ * `owner` system role, and holders of a role named `chief_operating_officer`
+ * (the business's custom COO role — the same name-matched convention the
+ * expense workflow's "CEO or COO" stage uses, see migration 000367). For
+ * alerts a person with authority must act on when the usual team, e.g.
+ * Finance, isn't staffed.
+ */
+async function listExecutives({ client, business }) {
+  const { rows } = await exec(client)(
+    `SELECT DISTINCT u.user_id, u.email, u.display_name, u.is_ceo
+       FROM shared.users u
+       LEFT JOIN shared.user_roles ur
+              ON ur.user_id = u.user_id
+             AND (ur.business = $1 OR ur.business = '*')
+             AND (ur.expires_at IS NULL OR ur.expires_at > now())
+       LEFT JOIN shared.roles r
+              ON r.role_id = ur.role_id
+             AND r.role_name IN ('owner', 'chief_operating_officer')
+      WHERE u.is_active = true
+        AND ($1 = ANY(u.permitted_businesses) OR u.is_ceo = true)
+        AND (r.role_id IS NOT NULL OR u.is_ceo = true)
+      ORDER BY u.display_name NULLS LAST`,
+    [business],
+  );
+  return rows;
+}
+
 /** Users holding a given role (for the role detail view). */
 async function listRoleMembers({ client, role_id }) {
   const { rows } = await exec(client)(
@@ -221,6 +249,7 @@ module.exports = {
   listUserRoles,
   listGrantableUsers,
   listUsersWithPermission,
+  listExecutives,
   listRoleMembers,
   grantRole,
   revokeRole,

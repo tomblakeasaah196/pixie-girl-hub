@@ -572,6 +572,11 @@ async function updateServiceJob({ client, brand, id, patch }) {
     "scheduled_for",
     "expected_completion_at",
     "agreed_cost_ngn",
+    // Classifying after the fact (the Unbilled tab). Missing from this list,
+    // the PATCH validated, returned 200 and saved nothing — so "Mark internal"
+    // never took a job off the owes-a-sale queue.
+    "revenue_kind",
+    "internal_reason",
   ];
   const sets = [];
   const params = [];
@@ -859,6 +864,53 @@ async function allStudioLines({ client, brand, order_id }) {
     [order_id],
   );
   return rows;
+}
+/**
+ * Lock one job while a Quick Sale bills it. FOR UPDATE so two sales racing for
+ * the same job queue up: the second sees the first one's link and is refused,
+ * instead of the work being billed twice.
+ */
+async function lockJobForSale({ client, brand, job_id }) {
+  const { rows } = await ex(client)(
+    `SELECT j.job_id, j.job_number, j.status, j.revenue_kind, j.sales_order_id,
+            j.customer_contact_id, j.hair_variant_id, j.reserved_variant_id,
+            j.styled_id, j.is_intercompany, j.intercompany_transaction_id,
+            so.order_number AS sales_order_number,
+            c.display_name  AS customer_name
+       FROM ${t(brand, "service_jobs")} j
+       LEFT JOIN ${t(brand, "sales_orders")} so ON so.order_id = j.sales_order_id
+       LEFT JOIN shared.contacts c ON c.contact_id = j.customer_contact_id
+      WHERE j.job_id = $1
+      FOR UPDATE OF j`,
+    [job_id],
+  );
+  return rows[0] || null;
+}
+/**
+ * Point a job at the sale that bills it. Setting the LINE matters as much as
+ * the order: createForOrder counts the jobs already on a styling line before
+ * opening new ones, so a job linked here is never duplicated at deposit time.
+ * A job with no customer takes the sale's; one that has a customer keeps it.
+ */
+async function linkJobToSale({
+  client,
+  brand,
+  job_id,
+  order_id,
+  line_id,
+  contact_id,
+}) {
+  const { rows } = await ex(client)(
+    `UPDATE ${t(brand, "service_jobs")}
+        SET sales_order_id = $2,
+            sales_order_line_id = $3,
+            customer_contact_id = COALESCE(customer_contact_id, $4),
+            updated_at = now()
+      WHERE job_id = $1 AND sales_order_id IS NULL
+      RETURNING job_id, job_number, sales_order_id, sales_order_line_id`,
+    [job_id, order_id, line_id || null, contact_id || null],
+  );
+  return rows[0] || null;
 }
 // How many service jobs already exist for one order line — the per-line
 // idempotency count so createForOrder only opens the missing hairs.
@@ -1482,6 +1534,8 @@ module.exports = {
   listStyledBom,
   firstStudioLine,
   allStudioLines,
+  lockJobForSale,
+  linkJobToSale,
   countJobsForLine,
   jobsForLines,
   repointJobsForLine,

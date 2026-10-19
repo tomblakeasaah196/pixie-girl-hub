@@ -1000,6 +1000,54 @@ async function paymentExistsByProviderRef({
 }
 
 /**
+ * Remember what a gateway checkout asked for (shared.gateway_checkouts, 000395)
+ * so the payment webhook can credit exactly that — never a gateway charge the
+ * customer paid on top. Idempotent on the reference.
+ */
+async function recordGatewayCheckout({
+  client,
+  reference,
+  provider,
+  brand,
+  order_id = null,
+  quotation_id = null,
+  amount_ngn,
+  currency = "NGN",
+  charge_amount = null,
+}) {
+  await ex(client)(
+    `INSERT INTO shared.gateway_checkouts
+       (reference, provider, business, order_id, quotation_id,
+        amount_ngn, currency, charge_amount)
+     VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
+     ON CONFLICT (reference) DO NOTHING`,
+    [
+      reference,
+      provider,
+      brand,
+      order_id,
+      quotation_id,
+      amount_ngn,
+      currency,
+      charge_amount,
+    ],
+  );
+}
+
+/** The checkout a gateway reference was opened for, or null. */
+async function findGatewayCheckout({ client, reference }) {
+  if (!reference) return null;
+  const { rows } = await ex(client)(
+    `SELECT reference, provider, business, order_id, quotation_id,
+            amount_ngn, currency, charge_amount
+       FROM shared.gateway_checkouts
+      WHERE reference = $1`,
+    [reference],
+  );
+  return rows[0] || null;
+}
+
+/**
  * Nomba ledger sweep: has any of this ledger row's references already been
  * recorded as a payment? Two routes to a match:
  *   • directly — the payment's provider_reference is one of the refs (terminal
@@ -2073,6 +2121,8 @@ module.exports = {
   listPayments,
   findReconcilablePosOrders,
   paymentExistsByProviderRef,
+  recordGatewayCheckout,
+  findGatewayCheckout,
   paymentExistsForNombaLedgerRefs,
   claimReminderSend,
   createQuotation,

@@ -77,7 +77,9 @@ only access one business, there's nothing to switch.
   reminder to clock out (5 min before / at / 5 min after) if you're still
   clocked in; time past your closing time shows as supplementary hours in My HR.
 - **Bell (notifications)** — your alert feed; the number is unread count. Full
-  page at `/notifications`.
+  page at `/notifications`. If you run more than one business, the bell shows
+  **all of them together**, each alert labelled with its business — clicking
+  one switches you to that business and opens the record.
 - **Theme toggle** — light / dark (the Hub defaults to the dark "Maroon Noir" look).
 - **Refresh** — on mobile, *pull down* on any screen to re-fetch what's on it.
   That's a light refresh: no full reload, just the on-screen data — pull past
@@ -2032,7 +2034,16 @@ fonts, colours, favicons, and vocabulary (button text, page copy).
 **Where.** System → **Notifications** · `/notifications` (and the bell in the top bar).
 **Who can see it.** Everyone (personal).
 **Common tasks.**
-- *See all my alerts?* `/notifications`.
+- *See all my alerts?* `/notifications`. Running both businesses? It lists
+  every business's alerts together, each labelled (Pixie Girl / Faitlyn).
+- *Open what an alert is about?* Click it — in the bell, at `/notifications`,
+  on the pop-up toast, or on a phone/desktop push. It opens the record itself
+  (an order opens its full order page, `/sales/orders/<id>`; an approval opens
+  in Org & Workflow → **Pending**), and if it belongs to the other business
+  the Hub switches to that business first, so the page never loads empty.
+  Clicking it also marks it read.
+- *Opened an alert while signed out?* Sign in and the Hub takes you straight
+  to that record (under its business) instead of the Command Center.
 - *Choose which alerts I get?* Settings → **Notification preferences**
   (`/settings/notifications`).
 
@@ -2089,7 +2100,9 @@ configurable in Settings → **Document numbering** (`/settings/document-numberi
 ### 5.6 Notifications & real-time
 The Hub updates live (new orders, messages, approvals pop in without refresh).
 Alerts collect in the **bell** and at `/notifications`; you tune what you receive
-in Settings → **Notification preferences**.
+in Settings → **Notification preferences**. Every alert links to its record
+under its own business (a push on your phone too), and signing in from an
+alert lands you on that record.
 
 ---
 

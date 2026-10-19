@@ -1073,7 +1073,7 @@ async function runDeadlineSweep({ brand }) {
       priority: "high",
       reference_type: "social_post",
       reference_id: post.post_id,
-      action_url: `/social?tab=board&post=${post.post_id}`,
+      action_url: `/social?tab=calendar&post=${post.post_id}`,
       actions: [
         {
           label: "Snooze 2h",

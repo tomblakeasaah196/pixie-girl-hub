@@ -23,6 +23,7 @@ import { applyTabBadge } from "@/lib/tab-badge";
 import { useUnreadCount } from "@/lib/notifications-api";
 import { useToastStore } from "./NotificationToast";
 import type { AppNotification } from "@/lib/notifications-api";
+import { useOpenBusinessLink } from "@/hooks/useBusinessLink";
 
 export function NotificationManager() {
   const qc = useQueryClient();
@@ -36,6 +37,32 @@ export function NotificationManager() {
   useEffect(() => {
     applyTabBadge(unread);
   }, [unread]);
+
+  // A push notification clicked while the app is open: the service worker
+  // hands us the link (sw.js askAppToOpen) and we open it IN PLACE — no full
+  // reload, switching to the link's business first (`?brand=`). Answering
+  // tells the worker not to fall back to a full navigation.
+  const openLink = useOpenBusinessLink();
+  useEffect(() => {
+    if (typeof navigator === "undefined" || !("serviceWorker" in navigator))
+      return;
+    const onMessage = (e: MessageEvent) => {
+      const d = e.data as { type?: string; url?: string } | null;
+      if (!d || d.type !== "PGH_OPEN_LINK" || typeof d.url !== "string") return;
+      let u: URL;
+      try {
+        u = new URL(d.url, window.location.origin);
+      } catch {
+        return;
+      }
+      if (u.origin !== window.location.origin) return;
+      openLink(`${u.pathname}${u.search}${u.hash}`);
+      e.ports?.[0]?.postMessage({ ok: true });
+    };
+    navigator.serviceWorker.addEventListener("message", onMessage);
+    return () =>
+      navigator.serviceWorker.removeEventListener("message", onMessage);
+  }, [openLink]);
 
   // Register service worker and ensure push subscription on mount.
   useEffect(() => {

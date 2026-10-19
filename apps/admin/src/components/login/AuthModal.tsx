@@ -27,6 +27,7 @@ import { checkPassword, PASSWORD_RULE_TEXT } from "@/lib/password";
 import { useAuthStore } from "@/stores/auth";
 import { useBusinessStore } from "@/stores/business";
 import type { LoginToggles } from "@/lib/branding";
+import { postSignInTarget } from "@/lib/return-to";
 
 type Tab = "password" | "pin";
 type View = "signin" | "forgot";
@@ -153,13 +154,21 @@ export function AuthModal({
       if (!remember) localStorage.removeItem("pgh-auth");
     }
     const multi = user.is_ceo || (user.available_businesses?.length ?? 0) > 1;
+    // A link opened while signed out (a notification, a shared record) is
+    // where they were going — go there, not to the Command Center. Its
+    // `?brand=` names the business, so someone who runs more than one skips
+    // the picker; RequireAuth switches to it before the page renders.
+    const target = postSignInTarget();
     if (!multi) {
       const key =
         user.default_business_key || user.available_businesses?.[0] || null;
       if (key) setActiveBusiness(key);
       // Brand context is now set in localStorage — safe to fetch permissions.
       loadPermissions().catch(() => {});
-      navigate("/", { replace: true });
+      navigate(target ?? "/", { replace: true });
+    } else if (target) {
+      loadPermissions().catch(() => {});
+      navigate(target, { replace: true });
     } else {
       navigate("/select-entity", { replace: true });
     }

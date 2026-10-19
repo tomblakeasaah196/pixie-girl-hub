@@ -37,7 +37,7 @@ async function notifyRepOnSale({ brand, order_id }) {
       body: `${order.order_number} is fully paid (₦${order.total_ngn}).`,
       reference_type: "sales_order",
       reference_id: order_id,
-      action_url: `/sales?order=${order_id}`,
+      action_url: `/sales/orders/${order_id}`,
     });
   } catch (err) {
     logger.error(

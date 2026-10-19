@@ -5,6 +5,7 @@ import { useBranding } from "@/lib/branding";
 import { useAuthStore } from "@/stores/auth";
 import { useBusinessStore } from "@/stores/business";
 import { Particles } from "@/components/login/Particles";
+import { postSignInTarget } from "@/lib/return-to";
 
 /**
  * /select-entity (canon §1.3). Shown to users with access to more than one
@@ -41,14 +42,14 @@ export function SelectEntityPage() {
     if (businesses.length === 1) {
       setActive(businesses[0].business_key);
       loadPermissions().catch(() => {});
-      navigate("/", { replace: true });
+      navigate(postSignInTarget() ?? "/", { replace: true });
     }
   }, [businesses, setActive, loadPermissions, navigate]);
 
   const pick = (key: string) => {
     setActive(key);
     loadPermissions().catch(() => {});
-    navigate("/", { replace: true });
+    navigate(postSignInTarget() ?? "/", { replace: true });
   };
 
   return (

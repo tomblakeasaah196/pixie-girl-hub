@@ -315,33 +315,104 @@ self.addEventListener("notificationclick", (event) => {
         : data.answer_url || data.url;
   }
 
+  // Resolve against this app, and never leave it from a notification.
+  let href;
+  try {
+    const target = new URL(url, self.location.origin);
+    href =
+      target.origin === self.location.origin
+        ? target.href
+        : new URL("/notifications", self.location.origin).href;
+  } catch {
+    href = new URL("/notifications", self.location.origin).href;
+  }
+
   event.waitUntil(
     (async () => {
-      const all = await windowClients();
+      // The window the user is looking at first, then any other of ours.
+      const all = (await windowClients())
+        .filter((c) => sameOrigin(c.url))
+        .sort((a, b) => windowRank(b) - windowRank(a));
       for (const client of all) {
-        if ("focus" in client) {
-          await client.focus();
-          // A focused tab can act on the intent without a navigation (which
-          // would remount the SPA and drop any live WebRTC session).
-          if (data.kind === "call_ring") {
-            try {
-              client.postMessage({
-                type:
-                  event.action === "decline"
-                    ? "PGH_CALL_DECLINE"
-                    : "PGH_CALL_ANSWER",
-                data,
-              });
-              return;
-            } catch {
-              /* fall through to navigate */
-            }
+        try {
+          if ("focus" in client) await client.focus();
+        } catch {
+          /* not focusable (no user activation) — still try to route it */
+        }
+        // A focused tab can act on the intent without a navigation (which
+        // would remount the SPA and drop any live WebRTC session).
+        if (data.kind === "call_ring") {
+          try {
+            client.postMessage({
+              type:
+                event.action === "decline"
+                  ? "PGH_CALL_DECLINE"
+                  : "PGH_CALL_ANSWER",
+              data,
+            });
+            return;
+          } catch {
+            /* fall through to navigate */
           }
-          if ("navigate" in client) await client.navigate(url);
-          return;
+        }
+        // 1. Ask the running app to open it in place: no reload, and it
+        //    switches to the link's business first (NotificationManager).
+        if (await askAppToOpen(client, href)) return;
+        // 2. A full navigation of that window. navigate() REJECTS on a tab
+        //    this worker doesn't control (includeUncontrolled lists those) —
+        //    unguarded, that left the tab focused on its old page and never
+        //    reached openWindow. Now it falls through to the next option.
+        try {
+          if ("navigate" in client && (await client.navigate(href))) return;
+        } catch {
+          /* uncontrolled or cross-document — try the next window */
         }
       }
-      await self.clients.openWindow(url);
+      // 3. No window could take it — open one.
+      await self.clients.openWindow(href);
     })(),
   );
 });
+
+function sameOrigin(u) {
+  try {
+    return new URL(u).origin === self.location.origin;
+  } catch {
+    return false;
+  }
+}
+
+/** Focused beats visible beats background. */
+function windowRank(c) {
+  if (c.focused) return 3;
+  if (c.visibilityState === "visible") return 2;
+  return 1;
+}
+
+/**
+ * Hand the link to a running app and wait for it to say it opened it. A
+ * window still on an old build (no listener), or signed out, never answers —
+ * the timeout sends us on to a full navigation.
+ */
+function askAppToOpen(client, href) {
+  return new Promise((resolve) => {
+    let channel;
+    try {
+      channel = new MessageChannel();
+    } catch {
+      resolve(false);
+      return;
+    }
+    const timer = setTimeout(() => resolve(false), 1500);
+    channel.port1.onmessage = (e) => {
+      clearTimeout(timer);
+      resolve(!!(e.data && e.data.ok));
+    };
+    try {
+      client.postMessage({ type: "PGH_OPEN_LINK", url: href }, [channel.port2]);
+    } catch {
+      clearTimeout(timer);
+      resolve(false);
+    }
+  });
+}

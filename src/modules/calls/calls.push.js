@@ -34,6 +34,7 @@ const repo = require("./calls.repo");
 const push = require("../../shared/push/push.service");
 const notifications = require("../../services/notifications.service");
 const { logger } = require("../../config/logger");
+const { withBrand } = require("../../shared/links/deep-links");
 
 /**
  * Seconds a ring push stays worth delivering. Meta rings for ~30 s and the
@@ -64,8 +65,9 @@ function callUrl({ call_id, channel_id }, action) {
   return `/smartcomm?${parts.join("&")}`;
 }
 
-const answerUrl = (p) => callUrl(p, "answer_call");
-const declineUrl = (p) => callUrl(p, "decline_call");
+// Tagged with the call's business so the app opens the thread under it.
+const answerUrl = (p) => withBrand(callUrl(p, "answer_call"), p.brand);
+const declineUrl = (p) => withBrand(callUrl(p, "decline_call"), p.brand);
 
 /**
  * Drop users who turned call pushes off. Absence of a preference row means
@@ -155,7 +157,10 @@ async function pushCancel({ call_id, brand, channel_id, user_ids, reason, title,
     kind: "call_cancel",
     title: title || "Call ended",
     body: body || "",
-    url: channel_id ? `/smartcomm?channel=${channel_id}` : "/smartcomm",
+    url: withBrand(
+      channel_id ? `/smartcomm?channel=${channel_id}` : "/smartcomm",
+      brand,
+    ),
     tag: tagFor(call_id),
     silent: true,
     urgency: "high",

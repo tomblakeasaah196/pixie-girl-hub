@@ -7,7 +7,8 @@
  */
 
 import { useState, useCallback } from "react";
-import { useNavigate } from "react-router-dom";
+import { useOpenBusinessLink } from "@/hooks/useBusinessLink";
+import { BusinessTag } from "@/components/notifications/BusinessTag";
 import {
   Bell,
   CheckCheck,
@@ -131,14 +132,14 @@ function NotifRow({
   n: AppNotification;
   selected: boolean;
   onSelect: (id: string) => void;
-  onNavigate: (url: string | null) => void;
+  onNavigate: (url: string | null, business: string | null) => void;
 }) {
   const markRead = useMarkRead();
   const deleteOne = useDeleteNotif();
 
   function handleClick() {
     if (!n.is_read) markRead.mutate(n.notification_id);
-    onNavigate(n.action_url);
+    onNavigate(n.action_url, n.business);
   }
 
   return (
@@ -218,6 +219,7 @@ function NotifRow({
               {NOTIF_META[n.type]?.label ?? n.type.replace(/_/g, " ")}
             </span>
           )}
+          <BusinessTag businessKey={n.business} />
         </div>
       </button>
         {n.actions && n.actions.length > 0 && <FollowupActions n={n} />}
@@ -256,7 +258,7 @@ const PAGE_SIZE = 25;
 
 export function NotificationsPage() {
   useBreadcrumbs([{ label: "Notifications" }]);
-  const navigate = useNavigate();
+  const openLink = useOpenBusinessLink();
   const [filter, setFilter] = useState<FilterKey>("all");
   const [page, setPage] = useState(1);
   const [selected, setSelected] = useState<Set<string>>(new Set());
@@ -298,10 +300,10 @@ export function NotificationsPage() {
   }
 
   const handleNavigate = useCallback(
-    (url: string | null) => {
-      navigate(url ?? "/notifications");
+    (url: string | null, business: string | null) => {
+      openLink(url, business);
     },
-    [navigate],
+    [openLink],
   );
 
   return (

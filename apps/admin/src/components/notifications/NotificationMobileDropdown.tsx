@@ -16,6 +16,8 @@
 import { useEffect, useLayoutEffect, useRef, useState, type RefObject } from "react";
 import { createPortal } from "react-dom";
 import { useNavigate } from "react-router-dom";
+import { useOpenBusinessLink } from "@/hooks/useBusinessLink";
+import { BusinessTag } from "@/components/notifications/BusinessTag";
 import {
   Bell,
   X,
@@ -70,6 +72,7 @@ interface Props {
 
 export function NotificationMobileDropdown({ anchorRef, onClose }: Props) {
   const navigate = useNavigate();
+  const openLink = useOpenBusinessLink();
   const { data, isLoading } = useNotifFeed();
   const markRead = useMarkRead();
   const markAll = useMarkAllRead();
@@ -107,7 +110,7 @@ export function NotificationMobileDropdown({ anchorRef, onClose }: Props) {
   function handleClick(n: AppNotification) {
     if (!n.is_read) markRead.mutate(n.notification_id);
     onClose();
-    navigate(n.action_url ?? "/notifications");
+    openLink(n.action_url, n.business);
   }
 
   return createPortal(
@@ -225,8 +228,9 @@ export function NotificationMobileDropdown({ anchorRef, onClose }: Props) {
                       {n.body}
                     </p>
                   )}
-                  <p className="text-[11px] text-text-faint mt-1">
+                  <p className="flex items-center gap-2 text-[11px] text-text-faint mt-1">
                     {relTime(n.created_at)}
+                    <BusinessTag businessKey={n.business} />
                   </p>
                 </div>
               </button>

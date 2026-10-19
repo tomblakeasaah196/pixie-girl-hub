@@ -10,7 +10,6 @@
  */
 
 import { useEffect, useRef } from "react";
-import { useNavigate } from "react-router-dom";
 import {
   X,
   AlertTriangle,
@@ -21,7 +20,8 @@ import {
 } from "lucide-react";
 import { create } from "zustand";
 import { cn } from "@/lib/cn";
-import type { AppNotification } from "@/lib/notifications-api";
+import { useMarkRead, type AppNotification } from "@/lib/notifications-api";
+import { useOpenBusinessLink } from "@/hooks/useBusinessLink";
 
 // ── Store ─────────────────────────────────────────────────────────────────────
 
@@ -77,7 +77,8 @@ function NotifIcon({ type }: { type: string }) {
 // ── Single toast ──────────────────────────────────────────────────────────────
 
 function Toast({ item }: { item: ToastItem }) {
-  const navigate = useNavigate();
+  const openLink = useOpenBusinessLink();
+  const markRead = useMarkRead();
   const remove = useToastStore((s) => s.remove);
   const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
 
@@ -96,8 +97,10 @@ function Toast({ item }: { item: ToastItem }) {
 
   function handleClick() {
     remove(item.id);
-    if (notif.action_url) navigate(notif.action_url);
-    else navigate("/notifications");
+    // Opening it IS reading it — the bell and the inbox already mark read on
+    // click; the toast left it unread, so the badge kept counting it.
+    if (notif.notification_id) markRead.mutate(notif.notification_id);
+    openLink(notif.action_url, notif.business);
   }
 
   return (

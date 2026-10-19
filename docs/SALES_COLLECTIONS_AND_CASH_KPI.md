@@ -103,6 +103,24 @@ SELECT SUM(amount_ngn)
   labelled revenue anywhere in the API or UI.
 - Accounting journals are untouched: recognition stays where it was.
 
+### Gateway charges the customer pays (Paystack "customer bears charges")
+
+A payment credits the order with **what we asked for**, never the gross the
+card was charged. When the Paystack account passes its charges to the
+customer, a ₦414,000 order collects ₦415,800; the ₦1,800 is Paystack's fee,
+paid by the customer and deducted by Paystack before settlement. It is not the
+customer's credit (it never reaches `amount_paid_ngn` / Customer Deposits) and
+not our revenue, and it is never printed on an invoice or receipt.
+
+- `paystackAmounts()` (`business_setup/webhooks.service.js`) takes the asked
+  amount from the checkout's `metadata.amount_ngn` (as OPay and Nomba already
+  do), then Paystack's `requested_amount`, and never more than was collected.
+- `fee_ngn` on the payment is only the part of Paystack's real fee the
+  **business** still bears (fee − what the customer paid toward it); with no
+  reported fee it falls back to the schedule, less the customer's part.
+- Direct bank transfer, POS and cash never pass through the gateway, so no
+  charge applies: paying exactly the order total marks it fully paid.
+
 ### WhatsApp / staff-negotiated unpaid orders (unchanged)
 
 Zero-paid orders stay on the slow lane; their cancellation timing is a policy

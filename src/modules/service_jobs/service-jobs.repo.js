@@ -12,6 +12,7 @@
 
 const { query, ex } = require("../../config/database");
 const { t } = require("../../config/brands");
+const { JOB_SETTLED_SQL } = require("../sales/order-readiness");
 
 async function nextNumber({ client, brand, type }) {
   const { rows } = await ex(client)(
@@ -892,6 +893,38 @@ async function jobsForLines({ client, brand, line_ids }) {
   return rows;
 }
 
+/**
+ * Re-point the still-open Studio jobs behind one order line at the unit the
+ * order is really taking.
+ *
+ * A rewig substitution moves the line to a size-adjacent sibling SKU, but the
+ * job opened for that line was stamped with the ORDERED variant
+ * (`reserved_variant_id`, set when the job was created from the order). The
+ * Studio's assignment gate asks whether the order drew or holds a unit OF THE
+ * JOB'S VARIANT — so a line that has been substituted leaves its job pinned to
+ * the empty size and the gate keeps refusing, with the donor unit sitting on
+ * the shelf. Both engines that re-point a line call this straight after, so the
+ * job follows the unit.
+ *
+ * Only jobs that are still in the Studio are moved. A done or void job is
+ * history: its variant records which wig was actually worked on, and a
+ * substitution can never apply to it anyway — a line with a unit already drawn
+ * or held is excluded from substitution by both callers.
+ */
+async function repointJobsForLine({ client, brand, line_id, variant_id }) {
+  if (!line_id || !variant_id) return [];
+  const { rows } = await ex(client)(
+    `UPDATE ${t(brand, "service_jobs")}
+        SET hair_variant_id = $2,
+            reserved_variant_id = $2
+      WHERE sales_order_line_id = $1
+        AND status NOT IN ${JOB_SETTLED_SQL}
+      RETURNING job_id, job_number`,
+    [line_id, variant_id],
+  );
+  return rows;
+}
+
 // ── time sessions ──────────────────────────────────────────
 async function getOpenTimeSession({ client, brand, job_id }) {
   const { rows } = await ex(client)(
@@ -1451,6 +1484,7 @@ module.exports = {
   allStudioLines,
   countJobsForLine,
   jobsForLines,
+  repointJobsForLine,
   getOpenTimeSession,
   getUsersOpenSession,
   openTimeSession,

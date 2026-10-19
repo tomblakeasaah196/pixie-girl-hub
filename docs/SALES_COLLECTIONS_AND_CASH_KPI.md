@@ -144,6 +144,15 @@ the Nomba fees credited on payments Nomba reported at its gross
 | 2400 Customer Deposits | 1140 Nomba settlement | the fee (never a deposit; Nomba kept it) |
 | 1140 Nomba settlement | 5513 Nomba fees | any schedule fee booked as ours at capture |
 
+**Foreign cards** (FLH-SO-0238): Nomba's own fee was 4% (₦18,600 on ₦465,000)
+but the customer paid only the usual share on top — Nomba's customer rule, 1.4%
+capped at ₦1,800 (`nombaCustomerFee`) — and Nomba took the rest from us. When an
+order's credit is exactly that share of its one fee-inclusive payment, only the
+share comes out (`amount_ngn −= share`), `fee_ngn` becomes the part we bore
+(₦16,800), and the journal books the difference: DR 5513 / CR 1140 for whatever
+the capture hadn't already booked. Net received then equals what Nomba actually
+paid out (₦448,200).
+
 The amount-paid trigger then lands the order on exactly its total. A real
 overpayment, a downgrade credit, a credit already refunded or used, a payment
 matched to a bank statement line, or one an invoice applied beyond its corrected

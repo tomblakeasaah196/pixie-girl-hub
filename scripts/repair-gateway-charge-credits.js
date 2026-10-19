@@ -36,7 +36,13 @@ function line(plan) {
     `credit ₦${plan.credit_ngn.padStart(12)}  ` +
     `Nomba fees ₦${plan.fee_total_ngn.padStart(10)}  ` +
     plan.fixes
-      .map((f) => `${f.payment_number} ₦${f.amount_ngn} → ₦${f.new_amount_ngn}`)
+      .map(
+        (f) =>
+          `${f.payment_number} ₦${f.amount_ngn} → ₦${f.new_amount_ngn}` +
+          (f.customer_charge_ngn !== f.gateway_fee_ngn
+            ? ` (customer paid ₦${f.customer_charge_ngn} of Nomba's ₦${f.gateway_fee_ngn} fee; ₦${f.new_fee_ngn} is ours)`
+            : ""),
+      )
       .join(", ")
   );
 }

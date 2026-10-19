@@ -23,12 +23,20 @@
  *       CR 5513 Nomba fees          old fee
  *   - an audit row. Nothing customer-facing: no email, no event, no outbox.
  *
+ * A foreign card is the one twist (FLH-SO-0238): Nomba's own fee was 4%
+ * (₦18,600 on ₦465,000) but the customer paid only the usual capped share on
+ * top (₦1,800), so the order's credit is that share and Nomba took the rest
+ * from us. Then only the customer's share comes out of the payment, the rest
+ * of the fee is booked as ours (DR 5513 / CR 1140 for whatever the capture
+ * didn't already book), and settlement lands on what Nomba actually paid out.
+ *
  * Deliberately narrow — an order is repaired only when its WHOLE credit is
- * explained, to the kobo, by the fees on Nomba payments that were credited at
- * Nomba's gross. Anything else (a real overpayment, a downgrade credit, a
- * credit already refunded or used, a payment matched to a bank line or applied
- * to an invoice beyond its corrected amount) is reported for a person to
- * decide, and left exactly as it is.
+ * explained, to the kobo: either it is the fees on the Nomba payments that were
+ * credited at Nomba's gross, or (one such payment) it is exactly the customer's
+ * share of that payment's fee by Nomba's rule (nombaCustomerFee). Anything else
+ * (a real overpayment, a downgrade credit, a credit already refunded or used, a
+ * payment matched to a bank line or applied to an invoice beyond its corrected
+ * amount) is reported for a person to decide, and left exactly as it is.
  */
 
 const { transaction } = require("../../config/database");
@@ -43,6 +51,20 @@ const { logger } = require("../../config/logger");
 const repo = require("./gateway-charge-repair.repo");
 
 const KOBO = money("0.01");
+
+// What Nomba passes to the customer when its fee is set to the customer: 1.4%
+// of the amount charged, capped at ₦1,800 — the fee on every one of the 39
+// orders repaired on 2026-10-19 (₦1,750 on ₦125,000, ₦210 on ₦15,000, ₦1,800
+// on anything over ₦128,571). On a foreign card Nomba's own fee is larger, but
+// the customer still paid only this share.
+const NOMBA_CUSTOMER_FEE_RATE = money("0.014");
+const NOMBA_CUSTOMER_FEE_CAP_NGN = money("1800");
+
+/** The customer's share of a Nomba fee on `chargedNgn` (what we charged). */
+function nombaCustomerFee(chargedNgn) {
+  const fee = chargedNgn.times(NOMBA_CUSTOMER_FEE_RATE).toDecimalPlaces(2);
+  return fee.gt(NOMBA_CUSTOMER_FEE_CAP_NGN) ? NOMBA_CUSTOMER_FEE_CAP_NGN : fee;
+}
 
 /** Decimal from a stored/webhook figure, or null when absent or malformed. */
 function parse(v) {
@@ -64,9 +86,10 @@ const ngn = (d) => `₦${toCurrencyString(d)}`;
  */
 function planOrder({ order, payments }) {
   const credit = money(order.amount_paid_ngn).minus(money(order.total_ngn));
-  const fixes = [];
   const reasons = [];
 
+  // Nomba payments credited at Nomba's gross: our amount plus its fee.
+  const grossCaptures = [];
   for (const p of payments || []) {
     const fee = parse(p.tx_fee);
     const nombaAmount = parse(p.order_amount);
@@ -80,12 +103,40 @@ function planOrder({ order, payments }) {
       fee.gt(0) &&
       nombaAmount &&
       sameMoney(money(p.amount_ngn), nombaAmount);
-    if (!creditedGross) continue; // not a fee-inclusive capture
+    if (creditedGross) grossCaptures.push({ p, fee });
+  }
+  const feeTotal = grossCaptures.reduce((sum, c) => sum.plus(c.fee), money(0));
 
-    const newAmount = money(p.amount_ngn).minus(fee);
+  // How much of each fee the customer paid — that, and only that, comes out.
+  let charges = null;
+  if (!grossCaptures.length) {
+    reasons.push("no Nomba payment on it was credited with Nomba's fee");
+  } else if (sameMoney(feeTotal, credit)) {
+    charges = grossCaptures.map((c) => c.fee); // the customer paid every fee
+  } else if (
+    grossCaptures.length === 1 &&
+    credit.gt(0) &&
+    credit.lt(grossCaptures[0].fee) &&
+    sameMoney(
+      credit,
+      nombaCustomerFee(money(grossCaptures[0].p.amount_ngn).minus(credit)),
+    )
+  ) {
+    charges = [credit]; // the customer's share of a larger (foreign-card) fee
+  } else {
+    reasons.push(
+      `credit ${ngn(credit)} is neither the Nomba fees credited (${ngn(feeTotal)}) nor the customer's share of one`,
+    );
+  }
+
+  const fixes = [];
+  grossCaptures.forEach(({ p, fee }, i) => {
+    if (!charges) return;
+    const charge = charges[i];
+    const newAmount = money(p.amount_ngn).minus(charge);
     if (!newAmount.gt(0)) {
       reasons.push(`${p.payment_number}: Nomba's fee is the whole payment`);
-      continue;
+      return;
     }
     if (money(p.applied_ngn || 0).gt(newAmount.plus(KOBO))) {
       reasons.push(
@@ -102,22 +153,13 @@ function planOrder({ order, payments }) {
       payment_number: p.payment_number,
       amount_ngn: toCurrencyString(money(p.amount_ngn)),
       gateway_fee_ngn: toCurrencyString(fee),
+      customer_charge_ngn: toCurrencyString(charge),
       new_amount_ngn: toCurrencyString(newAmount),
       booked_fee_ngn: toCurrencyString(money(p.fee_ngn || 0)),
+      // The part of Nomba's fee the business really bore.
+      new_fee_ngn: toCurrencyString(fee.minus(charge)),
     });
-  }
-
-  const feeTotal = fixes.reduce(
-    (sum, f) => sum.plus(money(f.gateway_fee_ngn)),
-    money(0),
-  );
-  if (!fixes.length) {
-    reasons.push("no Nomba payment on it was credited with Nomba's fee");
-  } else if (!sameMoney(feeTotal, credit)) {
-    reasons.push(
-      `credit ${ngn(credit)} is not the Nomba fees credited (${ngn(feeTotal)})`,
-    );
-  }
+  });
 
   return {
     order_id: order.order_id,
@@ -147,34 +189,52 @@ async function scan({ brand }) {
   return plans;
 }
 
-/** The journal lines that take one customer-paid Nomba fee out of the books. */
+/**
+ * The journal for one payment: the customer's share of Nomba's fee comes out
+ * of deposits and settlement, and the fee booked as ours moves to the part of
+ * the fee the business really bore.
+ */
 function correctionLines({ fix, order_number, contact_id }) {
   const settlement = settlementAccountForProvider("nomba", null);
   const lines = [
     {
       account_code: ACCOUNTS.CUSTOMER_DEPOSITS,
-      debit_ngn: fix.gateway_fee_ngn,
+      debit_ngn: fix.customer_charge_ngn,
       description: `Nomba fee paid by the customer, not a deposit — ${order_number}`,
       contact_id: contact_id || null,
     },
     {
       account_code: settlement,
-      credit_ngn: fix.gateway_fee_ngn,
+      credit_ngn: fix.customer_charge_ngn,
       description: `Nomba kept its fee, never settled — ${order_number}`,
     },
   ];
-  const bookedFee = money(fix.booked_fee_ngn || 0);
   const feeAccount = gatewayFeeAccount("nomba", null);
-  if (bookedFee.gt(0) && feeAccount) {
+  const delta = money(fix.new_fee_ngn || 0).minus(money(fix.booked_fee_ngn || 0));
+  if (feeAccount && delta.gt(0)) {
+    lines.push(
+      {
+        account_code: feeAccount,
+        debit_ngn: toCurrencyString(delta),
+        description: `Rest of Nomba's fee, borne by us — ${order_number}`,
+      },
+      {
+        account_code: settlement,
+        credit_ngn: toCurrencyString(delta),
+        description: `Nomba deducted the rest of its fee — ${order_number}`,
+      },
+    );
+  } else if (feeAccount && delta.lt(0)) {
+    const back = toCurrencyString(delta.abs());
     lines.push(
       {
         account_code: settlement,
-        debit_ngn: toCurrencyString(bookedFee),
+        debit_ngn: back,
         description: `Reverse Nomba fee booked as ours, the customer paid it — ${order_number}`,
       },
       {
         account_code: feeAccount,
-        credit_ngn: toCurrencyString(bookedFee),
+        credit_ngn: back,
         description: `Reverse Nomba fee booked as ours — ${order_number}`,
       },
     );
@@ -207,7 +267,7 @@ async function repairOrder({ brand, order_id, user_id = null }) {
         payment_id: fix.payment_id,
         expected_amount_ngn: fix.amount_ngn,
         new_amount_ngn: fix.new_amount_ngn,
-        new_fee_ngn: "0.00",
+        new_fee_ngn: fix.new_fee_ngn,
       });
       if (!updated) {
         throw new Error(
@@ -223,7 +283,7 @@ async function repairOrder({ brand, order_id, user_id = null }) {
           source_table: "sales_order_payments",
           source_id: fix.payment_id,
           reference: plan.order_number,
-          description: `Nomba fee paid by the customer removed from deposits — ${plan.order_number}`,
+          description: `Nomba fee corrected: the customer's share out of deposits — ${plan.order_number}`,
           idempotency_key: `payment_gateway_charge_repair:${fix.payment_id}`,
         },
         lines: correctionLines({
@@ -263,7 +323,7 @@ async function repairOrder({ brand, order_id, user_id = null }) {
         payments: result.plan.fixes.map((f) => ({
           payment_number: f.payment_number,
           amount_ngn: f.new_amount_ngn,
-          fee_ngn: "0.00",
+          fee_ngn: f.new_fee_ngn,
         })),
         credit_ngn: "0.00",
       },
@@ -278,6 +338,7 @@ async function repairOrder({ brand, order_id, user_id = null }) {
 }
 
 module.exports = {
+  nombaCustomerFee,
   planOrder,
   scan,
   correctionLines,

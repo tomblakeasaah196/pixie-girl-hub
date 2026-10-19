@@ -35,6 +35,7 @@ const repo = require("../../../src/modules/sales/gateway-charge-repair.repo");
 const accounting = require("../../../src/modules/accounting/accounting.service");
 const { audit } = require("../../../src/middleware/audit");
 const repair = require("../../../src/modules/sales/gateway-charge-repair.service");
+const { money } = require("../../../src/utils/money");
 
 const BRAND = "faitlynhair";
 
@@ -111,7 +112,7 @@ describe("planOrder — what may be repaired", () => {
     });
 
     expect(plan.fixable).toBe(false);
-    expect(plan.reasons.join()).toMatch(/not the Nomba fees credited/);
+    expect(plan.reasons.join()).toMatch(/neither the Nomba fees credited/);
   });
 
   test("a credit with no fee-inclusive Nomba payment (e.g. a downgrade) is left alone", () => {
@@ -164,10 +165,87 @@ describe("planOrder — what may be repaired", () => {
   });
 });
 
+describe("planOrder — a foreign card: the customer paid only a share of Nomba's fee", () => {
+  // Live figures (dry run, 2026-10-19): FLH-SO-0238 was a ₦465,000 order paid
+  // by foreign card. Nomba's fee was 4% (₦18,600); the customer paid only the
+  // capped ₦1,800 on top (₦466,800 collected); Nomba took the rest from us.
+  const foreign = () => ({
+    order: order({
+      order_number: "FLH-SO-0238",
+      total_ngn: "465000.00",
+      amount_paid_ngn: "466800.00",
+    }),
+    payments: [
+      payment({
+        payment_number: "FLH-PAY-0180",
+        amount_ngn: "466800.00",
+        order_amount: "466800",
+        tx_fee: "18600",
+        applied_ngn: "465000.00",
+      }),
+    ],
+  });
+
+  test("FLH-SO-0238: only the ₦1,800 comes out; ₦18,600 − ₦1,800 is our fee", () => {
+    const plan = repair.planOrder(foreign());
+
+    expect(plan.fixable).toBe(true);
+    expect(plan.fixes).toEqual([
+      expect.objectContaining({
+        amount_ngn: "466800.00",
+        new_amount_ngn: "465000.00",
+        gateway_fee_ngn: "18600.00",
+        customer_charge_ngn: "1800.00",
+        new_fee_ngn: "16800.00",
+      }),
+    ]);
+  });
+
+  test("the customer's share follows Nomba's rule: 1.4%, capped at ₦1,800", () => {
+    expect(repair.nombaCustomerFee(money("125000")).toFixed(2)).toBe("1750.00");
+    expect(repair.nombaCustomerFee(money("15000")).toFixed(2)).toBe("210.00");
+    expect(repair.nombaCustomerFee(money("465000")).toFixed(2)).toBe("1800.00");
+  });
+
+  test("a credit that is not the customer's share is left for a person (FLH-SO-0247)", () => {
+    // ₦40,000 charged → the customer's share would be ₦560, not ₦534.80.
+    const plan = repair.planOrder({
+      order: order({ total_ngn: "40000.00", amount_paid_ngn: "40534.80" }),
+      payments: [
+        payment({ amount_ngn: "40534.80", order_amount: "40534.80", tx_fee: "2334.80", applied_ngn: "38734.80" }),
+      ],
+    });
+
+    expect(plan.fixable).toBe(false);
+    expect(plan.reasons.join()).toMatch(/nor the customer's share/);
+  });
+
+  test("a real overpayment smaller than a foreign-card fee is still left alone", () => {
+    const f = foreign();
+    f.order.amount_paid_ngn = "470000.00"; // ₦5,000 over — not a ₦1,800 share
+    f.payments[0].amount_ngn = "470000.00";
+    f.payments[0].order_amount = "470000";
+
+    expect(repair.planOrder(f).fixable).toBe(false);
+  });
+
+  test("a share is only ever read off a single payment", () => {
+    const f = foreign();
+    f.order.amount_paid_ngn = "668600.00";
+    f.payments.push(
+      payment({ payment_id: "pay-2", payment_number: "FLH-PAY-0181", amount_ngn: "201800.00", order_amount: "201800", applied_ngn: "0" }),
+    );
+
+    expect(repair.planOrder(f).fixable).toBe(false);
+  });
+});
+
 describe("correctionLines — the journal", () => {
   const fix = {
     gateway_fee_ngn: "1800.00",
+    customer_charge_ngn: "1800.00",
     booked_fee_ngn: "500.00",
+    new_fee_ngn: "0.00",
   };
 
   test("takes the fee out of deposits and settlement, and reverses the fee booked as ours", () => {
@@ -194,6 +272,31 @@ describe("correctionLines — the journal", () => {
     });
 
     expect(lines).toHaveLength(2);
+  });
+
+  test("foreign card (FLH-SO-0238): the customer's share out, the rest of Nomba's fee booked as ours", () => {
+    const lines = repair.correctionLines({
+      fix: {
+        gateway_fee_ngn: "18600.00",
+        customer_charge_ngn: "1800.00",
+        booked_fee_ngn: "500.00",
+        new_fee_ngn: "16800.00",
+      },
+      order_number: "FLH-SO-0238",
+      contact_id: "contact-1",
+    });
+
+    expect(lines).toEqual([
+      expect.objectContaining({ account_code: "2400", debit_ngn: "1800.00" }),
+      expect.objectContaining({ account_code: "1140", credit_ngn: "1800.00" }),
+      // ₦16,800 is ours; ₦500 was already booked at capture.
+      expect.objectContaining({ account_code: "5513", debit_ngn: "16300.00" }),
+      expect.objectContaining({ account_code: "1140", credit_ngn: "16300.00" }),
+    ]);
+    // Settlement: 466,800 captured − 500 booked − 1,800 − 16,300 = 448,200,
+    // exactly what Nomba paid out (466,800 − its 18,600 fee).
+    const settlement = 466800 - 500 - 1800 - 16300;
+    expect(settlement).toBe(466800 - 18600);
   });
 });
 
@@ -263,4 +366,28 @@ describe("repairOrder — writes, under the lock", () => {
     ).rejects.toThrow(/nothing written/);
     expect(audit).not.toHaveBeenCalled();
   });
+});
+
+test("repairOrder on a foreign-card order writes the customer's share and our real fee", async () => {
+  repo.lockOrder
+    .mockResolvedValueOnce(order({ order_number: "FLH-SO-0238", total_ngn: "465000.00", amount_paid_ngn: "466800.00" }))
+    .mockResolvedValueOnce(order({ order_number: "FLH-SO-0238", total_ngn: "465000.00", amount_paid_ngn: "465000.00" }));
+  repo.nombaPaymentsWithWebhook.mockResolvedValue([
+    payment({ amount_ngn: "466800.00", order_amount: "466800", tx_fee: "18600", applied_ngn: "465000.00" }),
+  ]);
+  repo.reducePayment.mockResolvedValue({ payment_id: "pay-1" });
+
+  const r = await repair.repairOrder({ brand: BRAND, order_id: "ord-238" });
+
+  expect(r.repaired).toBe(true);
+  expect(repo.reducePayment).toHaveBeenCalledWith(
+    expect.objectContaining({ new_amount_ngn: "465000.00", new_fee_ngn: "16800.00" }),
+  );
+  const lines = accounting.postEntry.mock.calls[0][0].lines;
+  expect(lines.map((l) => [l.account_code, l.debit_ngn || l.credit_ngn])).toEqual([
+    ["2400", "1800.00"],
+    ["1140", "1800.00"],
+    ["5513", "16300.00"],
+    ["1140", "16300.00"],
+  ]);
 });

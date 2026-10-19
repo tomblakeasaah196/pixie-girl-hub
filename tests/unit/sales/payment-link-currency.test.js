@@ -55,6 +55,8 @@ const ORDER_QUICK_SALE = {
 
 let mockOrder = ORDER_USD;
 const mockNombaCalls = [];
+const mockCheckouts = [];
+let mockCheckoutWriteFails = false;
 const mockChainCalls = [];
 const mockLocks = [];
 
@@ -67,6 +69,10 @@ jest.mock("../../../src/modules/sales/sales.repo", () => ({
   ),
   findByOrderNumber: jest.fn(async () => null),
   ensurePublicTrackingToken: jest.fn(async () => "tok"),
+  recordGatewayCheckout: jest.fn(async (row) => {
+    if (mockCheckoutWriteFails) throw new Error("db down");
+    mockCheckouts.push(row);
+  }),
   lockSettlementCurrency: jest.fn(async (args) => {
     mockLocks.push(args);
     return {
@@ -123,6 +129,8 @@ const paymentLink = require("../../../src/modules/sales/payment-link.service");
 
 beforeEach(() => {
   mockNombaCalls.length = 0;
+  mockCheckouts.length = 0;
+  mockCheckoutWriteFails = false;
   mockChainCalls.length = 0;
   mockLocks.length = 0;
 });
@@ -315,5 +323,43 @@ describe("share links expire when the order changes", () => {
     expect(v({ ...base, display_total: "770.00" })).not.toBe(v(base)); // re-locked
     // Number formatting from the DB doesn't matter.
     expect(v({ ...base, total_ngn: "992400" })).toBe(v(base));
+  });
+});
+
+describe("every checkout remembers what it asked for (000395)", () => {
+  // Nomba's checkout takes no metadata, so this row is the only way its
+  // webhook can tell our amount from a fee the customer paid on top.
+  test("an NGN Nomba link records its reference and the Naira amount", async () => {
+    mockOrder = ORDER_NGN;
+    const res = await paymentLink.createPaymentLink({
+      brand: "faitlynhair",
+      order_id: ORDER_NGN.order_id,
+      amount_ngn: 500000,
+    });
+
+    expect(mockCheckouts).toEqual([
+      expect.objectContaining({
+        reference: res.reference,
+        provider: "nomba",
+        brand: "faitlynhair",
+        order_id: ORDER_NGN.order_id,
+        amount_ngn: "500000.00",
+        currency: "NGN",
+      }),
+    ]);
+    expect(res.reference).toMatch(/^nomba-FLH-SO-0060-/);
+  });
+
+  test("a failed write never costs the customer their pay link", async () => {
+    mockOrder = ORDER_NGN;
+    mockCheckoutWriteFails = true;
+
+    const res = await paymentLink.createPaymentLink({
+      brand: "faitlynhair",
+      order_id: ORDER_NGN.order_id,
+      amount_ngn: 500000,
+    });
+
+    expect(res.checkout_url).toBe("https://pay.nomba.com/checkout/xyz");
   });
 });

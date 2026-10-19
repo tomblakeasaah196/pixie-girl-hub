@@ -206,7 +206,48 @@ function usdCharge({ order, amt, rate }) {
  * decide what to do: `order_id` → record against that order; `quotation_id` →
  * convert the quote to an order first, then record against the new order.
  */
-async function initOnGateway({
+async function initOnGateway(args) {
+  const res = await openCheckout(args);
+  await rememberCheckout({ ...args, reference: res.reference });
+  return res;
+}
+
+/**
+ * Record what this checkout asked for (shared.gateway_checkouts), so the
+ * payment webhook credits the order with exactly that — never a gateway charge
+ * the customer paid on top. Nomba's checkout takes no metadata, so this is the
+ * only place its webhook can learn our amount. Best-effort: the checkout is
+ * already open, and a missing row only falls back to the webhook's own figure.
+ */
+async function rememberCheckout({
+  provider,
+  subject,
+  amount_ngn,
+  currency,
+  charge_amount,
+  reference,
+}) {
+  const meta = (subject && subject.metadata) || {};
+  try {
+    await salesRepo.recordGatewayCheckout({
+      reference,
+      provider,
+      brand: meta.brand,
+      order_id: meta.order_id || null,
+      quotation_id: meta.quotation_id || null,
+      amount_ngn,
+      currency: currency || "NGN",
+      charge_amount: charge_amount || null,
+    });
+  } catch (err) {
+    logger.warn(
+      { err: err.message, provider, reference },
+      "payment link: could not record the checkout amount — its webhook will credit the gateway's figure",
+    );
+  }
+}
+
+async function openCheckout({
   provider,
   credentials,
   subject,

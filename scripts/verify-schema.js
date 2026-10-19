@@ -81,7 +81,10 @@ const pool = new Pool({
 //     (hr_document_types) → 207 + 1 = 208. Only the per-brand catalogue of
 //     document types; the employee files themselves ride the existing
 //     shared.documents registry (reference_type = 'staff_profile').
-const EXPECTED_SHARED = 208;
+//   - Gateway checkouts (000395_shared_gateway_checkouts): +1 shared table
+//     (gateway_checkouts) → 208 + 1 = 209. The amount each checkout asked for,
+//     so a gateway charge the customer paid on top is never credited.
+const EXPECTED_SHARED = 209;
 const EXPECTED_PER_BRAND = 204;
 
 async function countTables(schema) {

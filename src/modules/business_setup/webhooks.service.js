@@ -565,51 +565,105 @@ async function confirmPaystackCharge(log) {
   });
 }
 
+/** A gateway figure as a Decimal (÷ divisor), or null when absent or malformed
+ *  — a bad field must never fail the payment. */
+function parseFigure(v, divisor = 1) {
+  if (v === null || v === undefined || v === "") return null;
+  try {
+    return money(v).dividedBy(divisor);
+  } catch {
+    return null;
+  }
+}
+
 /**
- * Split a verified Paystack charge into what the ORDER is credited with and
- * what the customer paid Paystack on top.
+ * The one rule every gateway capture goes through: the order is credited with
+ * the amount WE charged — never a gateway charge the customer paid on top.
  *
- * When the Paystack account passes its charges to the customer, `data.amount`
- * is the gross the card was charged — the order amount plus Paystack's fee.
- * Crediting that gross over-pays every order by the fee (₦414,000 order,
- * ₦415,800 collected → a phantom ₦1,800 "credit" in Customer Deposits). The
- * charge is not the business's money and not the customer's credit: it is
- * Paystack's fee, paid by the customer, deducted by Paystack before
- * settlement. So the order is credited with exactly what we asked for — the
- * `amount_ngn` every checkout puts in its metadata, as OPay and Nomba already
- * use, then Paystack's own `requested_amount` — and never more than was
- * collected.
+ * When a gateway account passes its fee to the customer, the captured amount is
+ * our amount plus that fee (Nomba, FLH-SO-0267: order.amount 415,800 =
+ * ₦414,000 + transaction.fee 1,800). Crediting the gross over-pays the order by
+ * the fee and parks a phantom "credit" in Customer Deposits. The charge is
+ * between the gateway and the customer: not our revenue, not the customer's
+ * credit, never on an invoice or receipt.
  *
- * `fee_ngn` is the part of Paystack's real fee the BUSINESS still bears (the
- * fee less what the customer paid toward it), or null when Paystack didn't
- * report its fee — recordGatewayPayment then falls back to the schedule.
+ *   gross       — what the gateway says the customer paid
+ *   asked       — what our checkout asked for, or null when unknown
+ *   reportedFee — the gateway's own fee for this capture, or null
+ *   dueBefore   — the order's balance before this capture. Only used when
+ *                 `asked` is unknown (a checkout opened before 000395): a
+ *                 capture of exactly balance + the gateway's fee is that
+ *                 balance with the fee passed to the customer.
+ *
+ * Never credits more than was collected. `fee_ngn` is the part of the fee the
+ * business still bears (fee − what the customer paid toward it), or null when
+ * the gateway reported none — recordGatewayPayment then uses the schedule.
  */
-function paystackAmounts(data) {
-  const gross = money(data.amount || 0).dividedBy(100); // kobo → NGN
-  const meta = (data && data.metadata) || {};
-  const parse = (v, divisor = 1) => {
-    if (v === null || v === undefined || v === "") return null;
-    try {
-      return money(v).dividedBy(divisor);
-    } catch {
-      return null; // a malformed field must never fail the payment
-    }
-  };
-  let asked = parse(meta.amount_ngn) || parse(data.requested_amount, 100);
-  if (!asked || asked.lte(0) || asked.gt(gross)) asked = gross;
-  const charge = gross.minus(asked);
+function splitGatewayCharge({
+  gross,
+  asked = null,
+  reportedFee = null,
+  dueBefore = null,
+}) {
+  let credit = asked && asked.gt(0) ? asked : null;
+  if (
+    !credit &&
+    reportedFee &&
+    reportedFee.gt(0) &&
+    dueBefore &&
+    dueBefore.gt(0) &&
+    gross.minus(reportedFee).minus(dueBefore).abs().lte(money("0.01"))
+  ) {
+    credit = dueBefore;
+  }
+  if (!credit || credit.gt(gross)) credit = gross;
+  const charge = gross.minus(credit);
 
   let fee_ngn = null;
-  const reportedFee = parse(data.fees, 100);
   if (reportedFee) {
     const fee = reportedFee.minus(charge);
     fee_ngn = toCurrencyString(fee.gt(0) ? fee : money(0));
   }
   return {
-    amount_ngn: toCurrencyString(asked),
+    amount_ngn: toCurrencyString(credit),
     customer_charge_ngn: toCurrencyString(charge),
     fee_ngn,
   };
+}
+
+/**
+ * A verified Paystack charge through splitGatewayCharge. Paystack echoes our
+ * amount back: the `amount_ngn` every checkout puts in its metadata, then
+ * Paystack's own `requested_amount`. Its fee is `fees`, in kobo.
+ */
+function paystackAmounts(data) {
+  const meta = (data && data.metadata) || {};
+  return splitGatewayCharge({
+    gross: parseFigure(data.amount, 100) || money(0), // kobo → NGN
+    asked:
+      parseFigure(meta.amount_ngn) || parseFigure(data.requested_amount, 100),
+    reportedFee: parseFigure(data.fees, 100),
+  });
+}
+
+/**
+ * What our checkout asked for in Naira (shared.gateway_checkouts, written when
+ * the pay link opened it), or null — a USD checkout, a checkout opened before
+ * 000395, or a lookup failure. Never throws: the payment still records.
+ */
+async function checkoutAskedNgn(reference) {
+  try {
+    const row = await salesRepo.findGatewayCheckout({ reference });
+    if (!row || String(row.currency || "NGN").toUpperCase() !== "NGN")
+      return null;
+    return parseFigure(row.amount_ngn);
+  } catch (err) {
+    logger.warn(
+      { err: err.message, reference },
+      "gateway checkout lookup failed — crediting by the gateway's own figures",
+    );
+    return null;
+  }
 }
 
 /**
@@ -1197,6 +1251,8 @@ async function confirmNombaCharge(log) {
     : String(tx.currency || dataTx.currency || "").toUpperCase();
 
   let amount_ngn;
+  let customer_charge_ngn = "0";
+  let fee_ngn = null;
   let paid_currency = null;
   let paid_amount = null;
   let fx_rate_used = null;
@@ -1309,10 +1365,25 @@ async function confirmNombaCharge(log) {
     const nombaNgnAmount = isOnlineCheckout
       ? dataOrder.amount
       : dataTx.transactionAmount;
-    amount_ngn =
-      meta.amount_ngn !== null && meta.amount_ngn !== undefined
-        ? toCurrencyString(money(meta.amount_ngn))
-        : toCurrencyString(money(nombaNgnAmount || 0)); // Nomba NGN major units
+    const gross = parseFigure(nombaNgnAmount) || money(0); // Nomba NGN major units
+    if (isOnlineCheckout) {
+      // With the fee passed to the customer, Nomba's order.amount is our
+      // amount PLUS its fee (FLH-SO-0267: 415,800 = 414,000 + fee 1,800).
+      // Credit what we charged; the fee stays between Nomba and the customer.
+      const split = splitGatewayCharge({
+        gross,
+        asked: await checkoutAskedNgn(reference),
+        reportedFee: parseFigure(dataTx.fee),
+        dueBefore: order
+          ? money(order.total_ngn || 0).minus(money(order.amount_paid_ngn || 0))
+          : null,
+      });
+      amount_ngn = split.amount_ngn;
+      customer_charge_ngn = split.customer_charge_ngn;
+      fee_ngn = split.fee_ngn;
+    } else {
+      amount_ngn = toCurrencyString(gross);
+    }
   }
 
   // Everything the reconciliation queue wants to show about THIS payment,
@@ -1364,6 +1435,8 @@ async function confirmNombaCharge(log) {
     quotation_id: meta.quotation_id || null,
     reference: reference || tx.transactionId || tx.sessionId,
     amount_ngn,
+    customer_charge_ngn,
+    fee_ngn,
     method,
     provider: "nomba",
     webhook_id: log.webhook_id,
@@ -1605,4 +1678,5 @@ module.exports = {
   // payment through the same idempotent, fee-aware path the webhook uses.
   recordGatewayPayment,
   paystackAmounts,
+  splitGatewayCharge,
 };

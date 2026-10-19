@@ -103,19 +103,27 @@ SELECT SUM(amount_ngn)
   labelled revenue anywhere in the API or UI.
 - Accounting journals are untouched: recognition stays where it was.
 
-### Gateway charges the customer pays (Paystack "customer bears charges")
+### Gateway charges the customer pays (Nomba / Paystack "customer bears charges")
 
-A payment credits the order with **what we asked for**, never the gross the
-card was charged. When the Paystack account passes its charges to the
-customer, a ₦414,000 order collects ₦415,800; the ₦1,800 is Paystack's fee,
-paid by the customer and deducted by Paystack before settlement. It is not the
-customer's credit (it never reaches `amount_paid_ngn` / Customer Deposits) and
-not our revenue, and it is never printed on an invoice or receipt.
+A payment credits the order with **exactly what we charged**, never the gross
+the gateway collected. When the gateway account passes its fee to the
+customer, the capture is our amount plus that fee — live example FLH-SO-0267
+(Nomba): a ₦414,000 order, `data.order.amount` 415,800, `transaction.fee`
+1,800. The fee is between the gateway and the customer: it is not the
+customer's credit (it never reaches `amount_paid_ngn` / Customer Deposits),
+not our revenue, and it is never printed on an invoice, receipt or email.
 
-- `paystackAmounts()` (`business_setup/webhooks.service.js`) takes the asked
-  amount from the checkout's `metadata.amount_ngn` (as OPay and Nomba already
-  do), then Paystack's `requested_amount`, and never more than was collected.
-- `fee_ngn` on the payment is only the part of Paystack's real fee the
+- **One rule for every gateway:** `splitGatewayCharge()`
+  (`business_setup/webhooks.service.js`) credits the asked amount and never
+  more than was collected.
+- **Where "asked" comes from:**
+  - Nomba: its checkout takes no metadata, so the pay link records each
+    checkout's amount in `shared.gateway_checkouts` (migration 000395) keyed by
+    the reference, and the webhook reads it back. A checkout opened before that
+    row existed falls back to the order: a capture of exactly
+    balance + Nomba's fee is that balance.
+  - Paystack: the checkout's `metadata.amount_ngn`, then `requested_amount`.
+- `fee_ngn` on the payment is only the part of the gateway's reported fee the
   **business** still bears (fee − what the customer paid toward it); with no
   reported fee it falls back to the schedule, less the customer's part.
 - Direct bank transfer, POS and cash never pass through the gateway, so no

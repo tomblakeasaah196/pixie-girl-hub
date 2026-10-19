@@ -805,6 +805,28 @@ describe("a change that re-adds the same out-of-stock item", () => {
     expect(serviceJobsRepo.repointJobsForLine).not.toHaveBeenCalled();
   });
 
+  test("on a paid order it draws the unit without posting its cost again", async () => {
+    // order.paid already posted COGS for the line, pre-order or not, and the
+    // `sale` movement is GL-excluded. Taking the line off and putting it back
+    // changes nothing on the books, so the amendment journal must add no COGS.
+    accountingRepo.findEntryBySource.mockResolvedValue({ entry_id: "je-sale" });
+    repo.findById.mockImplementation(async () =>
+      orderWithSThatPreordered({
+        status: "paid",
+        amount_paid_ngn: "395000.00",
+        fully_paid_at: "2026-09-01T10:00:00Z",
+      }),
+    );
+
+    const res = await amend(READD_SAME_S);
+
+    expect(
+      stockService.deductForSale.mock.calls.map((c) => c[0].variant_id),
+    ).toEqual([VAR_S, VAR_L]);
+    expect(res.stock.substituted[0].sku).toBe("PXG-L");
+    expect(res.stock.cogs_added_ngn).toBe("0.00");
+  });
+
   test("when no sibling can cover it, it is still an honest pre-order", async () => {
     world({ onHand: { [VAR_S]: 0, [VAR_L]: 0 }, donor: null });
 

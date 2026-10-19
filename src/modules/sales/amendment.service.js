@@ -1454,17 +1454,20 @@ async function reconcileStock({
   // on the floor (a line removed and the same variant re-added). Entries from
   // the second list are never also in the first — zeroDeltaShortfalls skips any
   // variant the map still carries — so no variant is drawn for twice.
-  const demands = [
-    ...plan.stockDelta,
-    ...(await zeroDeltaShortfalls({
-      client,
-      brand,
-      order,
-      plan,
-      location_id: loc.location_id,
-      revenueRecognised,
-    })),
-  ];
+  const netZero = await zeroDeltaShortfalls({
+    client,
+    brand,
+    order,
+    plan,
+    location_id: loc.location_id,
+    revenueRecognised,
+  });
+  const demands = [...plan.stockDelta, ...netZero];
+  // A net-zero line's cost is already on the books: on a paid order the
+  // order.paid journal posted COGS for every line, pre-orders included, and the
+  // `sale` movement is GL-excluded. Drawing it here is the physical half only —
+  // adding its cost to the amendment journal would post the same unit twice.
+  const netZeroIds = new Set(netZero.map(([variant_id]) => variant_id));
 
   const retailIds = await retailResolver.retailVariantIds({
     client,
@@ -1647,7 +1650,9 @@ async function reconcileStock({
           quantity: qty,
           ...(substitution ? { ordered_variant_id: variant_id } : {}),
         });
-        if (unitCost) cogsAdded = cogsAdded.plus(money(unitCost).times(qty));
+        if (unitCost && !netZeroIds.has(variant_id)) {
+          cogsAdded = cogsAdded.plus(money(unitCost).times(qty));
+        }
       } else {
         out.reserved.push({
           variant_id: drawnVariantId,

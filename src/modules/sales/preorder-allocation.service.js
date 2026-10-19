@@ -328,6 +328,30 @@ async function allocateForVariant({
  * @returns {Promise<{pool_consumed:number, units_deducted:number,
  *                    units_reserved:number, fulfilled:Array}>}
  */
+/**
+ * The line note a stylist reads: which SKU to pull and what size to resize it
+ * to — "fulfil from <product> (<SKU>) — resize Large → Extra Large (ordered
+ * <SKU>)". Same opening as the Change Order note. It never says where the unit
+ * came from: a sweep fills from shelf stock as often as from a fresh receipt.
+ */
+async function rewigNote({ client, brand, donor_variant_id, ordered_variant_id }) {
+  const ids = await repo.variantSizeIdentities({
+    client,
+    brand,
+    variant_ids: [donor_variant_id, ordered_variant_id],
+  });
+  const donor = ids.get(donor_variant_id);
+  const ordered = ids.get(ordered_variant_id);
+  const from = donor
+    ? `${donor.product_name} (${donor.sku})`
+    : "an adjacent size";
+  const resize =
+    donor && ordered && donor.size_label && ordered.size_label
+      ? `resize ${donor.size_label} → ${ordered.size_label} (ordered ${ordered.sku})`
+      : `resize to the ordered size${ordered ? ` (${ordered.sku})` : ""}`;
+  return `Rewig substitution: fulfil from ${from} — ${resize}.`;
+}
+
 async function allocateRewigOverflow({
   client,
   brand,
@@ -448,7 +472,12 @@ async function allocateRewigOverflow({
       }
       if (donorProductId !== originProductId) continue;
 
-      const note = `Rewig substitution: fulfilled from newly received stock (variant ${variant_id}).`;
+      const note = await rewigNote({
+        client,
+        brand,
+        donor_variant_id: variant_id,
+        ordered_variant_id: l.variant_id,
+      });
       await repo.repointLineVariant({
         client,
         brand,

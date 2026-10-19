@@ -550,17 +550,66 @@ async function confirmPaystackCharge(log) {
 
   const brand = data.metadata && data.metadata.brand;
   const order_id = data.metadata && data.metadata.order_id;
-  const amount_ngn = toCurrencyString(money(data.amount).dividedBy(100)); // kobo → NGN
+  const { amount_ngn, customer_charge_ngn, fee_ngn } = paystackAmounts(data);
   await recordGatewayPayment({
     brand,
     order_id,
     quotation_id: (data.metadata && data.metadata.quotation_id) || null,
     reference,
     amount_ngn,
+    customer_charge_ngn,
+    fee_ngn,
     method: mapPaystackChannel(data.channel),
     provider: "paystack",
     webhook_id: log.webhook_id,
   });
+}
+
+/**
+ * Split a verified Paystack charge into what the ORDER is credited with and
+ * what the customer paid Paystack on top.
+ *
+ * When the Paystack account passes its charges to the customer, `data.amount`
+ * is the gross the card was charged — the order amount plus Paystack's fee.
+ * Crediting that gross over-pays every order by the fee (₦414,000 order,
+ * ₦415,800 collected → a phantom ₦1,800 "credit" in Customer Deposits). The
+ * charge is not the business's money and not the customer's credit: it is
+ * Paystack's fee, paid by the customer, deducted by Paystack before
+ * settlement. So the order is credited with exactly what we asked for — the
+ * `amount_ngn` every checkout puts in its metadata, as OPay and Nomba already
+ * use, then Paystack's own `requested_amount` — and never more than was
+ * collected.
+ *
+ * `fee_ngn` is the part of Paystack's real fee the BUSINESS still bears (the
+ * fee less what the customer paid toward it), or null when Paystack didn't
+ * report its fee — recordGatewayPayment then falls back to the schedule.
+ */
+function paystackAmounts(data) {
+  const gross = money(data.amount || 0).dividedBy(100); // kobo → NGN
+  const meta = (data && data.metadata) || {};
+  const parse = (v, divisor = 1) => {
+    if (v === null || v === undefined || v === "") return null;
+    try {
+      return money(v).dividedBy(divisor);
+    } catch {
+      return null; // a malformed field must never fail the payment
+    }
+  };
+  let asked = parse(meta.amount_ngn) || parse(data.requested_amount, 100);
+  if (!asked || asked.lte(0) || asked.gt(gross)) asked = gross;
+  const charge = gross.minus(asked);
+
+  let fee_ngn = null;
+  const reportedFee = parse(data.fees, 100);
+  if (reportedFee) {
+    const fee = reportedFee.minus(charge);
+    fee_ngn = toCurrencyString(fee.gt(0) ? fee : money(0));
+  }
+  return {
+    amount_ngn: toCurrencyString(asked),
+    customer_charge_ngn: toCurrencyString(charge),
+    fee_ngn,
+  };
 }
 
 /**
@@ -735,6 +784,13 @@ async function recordGatewayPayment({
   quotation_id = null,
   reference,
   amount_ngn,
+  // A gateway charge the CUSTOMER paid on top of amount_ngn (Paystack with
+  // "customer bears charges"). Never credited to the order; it only reduces
+  // the fee the business itself bears.
+  customer_charge_ngn = "0",
+  // The fee the business bears, when the gateway reported it. Null → the
+  // brand's fee schedule.
+  fee_ngn: reportedFeeNgn = null,
   method,
   provider,
   webhook_id,
@@ -787,12 +843,13 @@ async function recordGatewayPayment({
   });
   if (already) return;
 
-  const fee_ngn = await gatewayFeeNgn({
-    brand,
-    provider,
-    amount_ngn,
-    fx_rate: fx_rate_used,
-  });
+  let fee_ngn = reportedFeeNgn;
+  if (fee_ngn === null || fee_ngn === undefined) {
+    const scheduled = money(
+      await gatewayFeeNgn({ brand, provider, amount_ngn, fx_rate: fx_rate_used }),
+    ).minus(money(customer_charge_ngn || 0));
+    fee_ngn = toCurrencyString(scheduled.gt(0) ? scheduled : money(0));
+  }
 
   await requestContext.run({ brand, userId: recorded_by_user_id }, async () => {
     const salesService = require("../sales/sales.service");
@@ -816,7 +873,7 @@ async function recordGatewayPayment({
     });
   });
   logger.info(
-    { brand, order_id, reference, provider, fee_ngn },
+    { brand, order_id, reference, provider, fee_ngn, customer_charge_ngn },
     "gateway charge confirmed via webhook",
   );
 }
@@ -1547,4 +1604,5 @@ module.exports = {
   // Exposed so POS terminal reconciliation can confirm a manually-matched
   // payment through the same idempotent, fee-aware path the webhook uses.
   recordGatewayPayment,
+  paystackAmounts,
 };

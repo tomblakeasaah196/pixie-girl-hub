@@ -285,6 +285,18 @@ const countImport = z
   })
   .strict();
 
+// CEO Override (Stock → Overview): one base product, one direction, a whole
+// number of units. location_id omitted → the default stock location.
+const ceoOverride = z
+  .object({
+    direction: z.enum(["add", "deduct"]),
+    product_id: z.string().uuid(),
+    quantity: z.coerce.number().int().min(1).max(100000),
+    location_id: z.string().uuid().optional(),
+    note: z.string().trim().max(300).optional(),
+  })
+  .strict();
+
 module.exports = {
   validateLocationCreate: mw(locationCreate),
   validateLocationUpdate: mw(locationCreate.partial()),
@@ -296,6 +308,7 @@ module.exports = {
   validateGoodsReceiptCreate: mw(goodsReceiptCreate),
   validateCountImport: mw(countImport),
   validateCareCountImport: mw(careCountImport),
+  validateCeoOverride: mw(ceoOverride),
   validateShipmentStatus: mw(shipmentStatus),
   validateShipmentReceive: mw(shipmentReceive),
   locationCreate,

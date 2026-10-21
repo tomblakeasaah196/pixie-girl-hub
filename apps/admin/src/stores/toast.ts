@@ -34,6 +34,13 @@ export interface ToastItem {
   durationMs: number;
   /** Present on failures — powers the "Contact System Admin" report action. */
   report?: ErrorReportContext;
+  /** Optional one-tap follow-up (e.g. "Undo"). Tapping it dismisses the toast. */
+  action?: ToastAction;
+}
+
+export interface ToastAction {
+  label: string;
+  onClick: () => void;
 }
 
 interface ToastStore {
@@ -62,6 +69,7 @@ interface Opts {
   description?: string;
   durationMs?: number;
   report?: ErrorReportContext;
+  action?: ToastAction;
 }
 
 /**
@@ -76,6 +84,7 @@ export const toast = {
       title,
       description: opts.description,
       durationMs: opts.durationMs ?? 3500,
+      action: opts.action,
     });
   },
   info(title: string, opts: Opts = {}) {

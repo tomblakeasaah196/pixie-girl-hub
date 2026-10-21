@@ -42,6 +42,7 @@ import {
   TableSkeleton,
   ProductsSummary,
 } from "./parts";
+import { adjustmentTypeLabel } from "./labels";
 
 /* ─── Constants ─── */
 
@@ -57,6 +58,7 @@ const ADJUSTMENT_TYPE_TONE: Record<
   tester_display: "neutral",
   quality_reject: "warn",
   write_off: "danger",
+  ceo_override: "accent",
 };
 
 const WRITEOFF_REASONS = [
@@ -86,6 +88,18 @@ const STATUS_OPTIONS = [
   { value: "approved", label: "Approved" },
   { value: "posted", label: "Posted" },
   { value: "rejected", label: "Rejected" },
+];
+
+const TYPE_OPTIONS = [
+  { value: "", label: "All types" },
+  { value: "ceo_override", label: "CEO Override" },
+  { value: "count", label: "Count" },
+  { value: "damage", label: "Damage" },
+  { value: "theft", label: "Theft" },
+  { value: "found", label: "Found" },
+  { value: "quality_reject", label: "Quality Reject" },
+  { value: "sample", label: "Sample" },
+  { value: "other", label: "Other" },
 ];
 
 const PAGE_SIZE = 20;
@@ -119,6 +133,7 @@ export default function AdjustmentsTab() {
   /* filters & pagination */
   const [statusFilter, setStatusFilter] = useState("");
   const [locationFilter, setLocationFilter] = useState("");
+  const [typeFilter, setTypeFilter] = useState("");
   const [page, setPage] = useState(1);
 
   /* drawers */
@@ -147,6 +162,7 @@ export default function AdjustmentsTab() {
   const adjustmentsQ = useStockAdjustments({
     status: statusFilter || undefined,
     location_id: locationFilter || undefined,
+    adjustment_type: typeFilter || undefined,
     page,
     page_size: PAGE_SIZE,
   });
@@ -234,7 +250,7 @@ export default function AdjustmentsTab() {
       header: "Type",
       render: (r) => (
         <Pill tone={ADJUSTMENT_TYPE_TONE[r.adjustment_type] ?? "neutral"}>
-          {r.adjustment_type.replace(/_/g, " ")}
+          {adjustmentTypeLabel(r.adjustment_type)}
         </Pill>
       ),
     },
@@ -330,7 +346,7 @@ export default function AdjustmentsTab() {
                       ADJUSTMENT_TYPE_TONE[adj.adjustment_type] ?? "neutral"
                     }
                   >
-                    {adj.adjustment_type.replace(/_/g, " ")}
+                    {adjustmentTypeLabel(adj.adjustment_type)}
                   </Pill>
                   <ProductsSummary lines={adj.lines ?? []} />
                   <span className="min-w-0 text-[12px] text-text-muted truncate">
@@ -384,6 +400,14 @@ export default function AdjustmentsTab() {
           value={locationFilter}
           onChange={setLocationFilter}
           options={locationOptions}
+        />
+        <Select
+          value={typeFilter}
+          onChange={(v) => {
+            setTypeFilter(v);
+            setPage(1);
+          }}
+          options={TYPE_OPTIONS}
         />
         <div className="flex-1" />
         {canCreate && (
@@ -1103,7 +1127,7 @@ function AdjustmentDetailDrawer({
         key="t"
         tone={ADJUSTMENT_TYPE_TONE[adjustment.adjustment_type] ?? "neutral"}
       >
-        {adjustment.adjustment_type.replace(/_/g, " ")}
+        {adjustmentTypeLabel(adjustment.adjustment_type)}
       </Pill>,
     ],
     ["Reason", adjustment.reason || "—"],

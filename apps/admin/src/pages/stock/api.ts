@@ -15,6 +15,9 @@ import type {
   ValuationSummary,
   ValuationLine,
   ProductStockResponse,
+  CeoOverrideInput,
+  CeoOverrideResult,
+  CeoOverrideUndoResult,
 } from "./types";
 
 function qs(
@@ -105,6 +108,7 @@ export const stockApi = {
   listAdjustments: (params: {
     status?: string;
     location_id?: string;
+    adjustment_type?: string;
     page?: number;
     page_size?: number;
   }) => api.get<Paginated<StockAdjustment>>(`/stock/adjustments${qs(params)}`),
@@ -126,6 +130,17 @@ export const stockApi = {
 
   postAdjustment: (id: string) =>
     api.post<StockAdjustment>(`/stock/adjustments/${id}/post`),
+
+  /** Whether the caller is the CEO / COO here — shows the CEO Override buttons. */
+  overrideEligibility: () =>
+    api.get<{ allowed: boolean }>("/stock/overrides/eligibility"),
+
+  /** CEO Override: add or deduct units of one base product, posted at once. */
+  ceoOverride: (input: CeoOverrideInput) =>
+    api.post<CeoOverrideResult>("/stock/overrides", input),
+
+  undoCeoOverride: (id: string) =>
+    api.post<CeoOverrideUndoResult>(`/stock/overrides/${id}/undo`),
 
   listTransfers: (params: {
     status?: string;

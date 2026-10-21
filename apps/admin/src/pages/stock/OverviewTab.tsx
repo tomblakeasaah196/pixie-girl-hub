@@ -1,5 +1,12 @@
 import { useMemo, useState } from "react";
-import { ArrowDownUp, Download, Package, TrendingDown } from "lucide-react";
+import {
+  ArrowDownUp,
+  Download,
+  Minus,
+  Package,
+  Plus,
+  TrendingDown,
+} from "lucide-react";
 import {
   Button,
   Card,
@@ -19,6 +26,7 @@ import {
   useStockLevels,
   useStockAlerts,
   useStockMovements,
+  useOverrideEligibility,
 } from "./hooks";
 import {
   MovementTypePill,
@@ -27,6 +35,7 @@ import {
   SourceCell,
 } from "./parts";
 import { MovementDetailModal } from "./MovementDetailModal";
+import { CeoOverrideModal, type OverrideDirection } from "./CeoOverrideModal";
 import type {
   StockLocation,
   StockLevel,
@@ -68,6 +77,11 @@ export default function OverviewTab() {
   const [exporting, setExporting] = useState(false);
   // Clicking a movement opens the same detail modal the Movements tab uses.
   const [detailId, setDetailId] = useState<string | null>(null);
+  // CEO Override quick add / deduct — CEO / COO only; the API enforces too.
+  const overrideAllowed = useOverrideEligibility().data?.allowed === true;
+  const [overrideDir, setOverrideDir] = useState<OverrideDirection | null>(
+    null,
+  );
 
   // Full stock-on-hand snapshot .xlsx — every tracked SKU, server-side and
   // un-paginated (All Locations summary + one sheet per location), not the
@@ -274,9 +288,29 @@ export default function OverviewTab() {
 
   return (
     <div className="flex flex-col gap-5">
-      {/* ── Toolbar: export the full on-hand snapshot ── */}
+      {/* ── Toolbar: CEO Override quick adjust + export the on-hand snapshot ── */}
       {can("stock", "view") && (
-        <div className="flex items-center justify-end">
+        <div className="flex flex-wrap items-center justify-end gap-2">
+          {overrideAllowed && (
+            <div className="grid grid-cols-2 gap-2 w-full sm:flex sm:w-auto sm:mr-auto">
+              <Button
+                variant="primary"
+                icon={<Plus className="w-4 h-4" />}
+                onClick={() => setOverrideDir("add")}
+                className="max-sm:h-12"
+              >
+                Add stock
+              </Button>
+              <Button
+                variant="danger"
+                icon={<Minus className="w-4 h-4" />}
+                onClick={() => setOverrideDir("deduct")}
+                className="max-sm:h-12"
+              >
+                Deduct stock
+              </Button>
+            </div>
+          )}
           <Button
             variant="secondary"
             size="sm"
@@ -428,6 +462,15 @@ export default function OverviewTab() {
           </div>
         }
       />
+
+      {/* CEO Override — mounted per open so every push starts clean */}
+      {overrideDir && (
+        <CeoOverrideModal
+          open
+          initialDirection={overrideDir}
+          onClose={() => setOverrideDir(null)}
+        />
+      )}
 
       {/* Movement detail — order / adjustment behind the movement */}
       <MovementDetailModal

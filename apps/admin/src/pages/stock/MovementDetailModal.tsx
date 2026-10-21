@@ -23,6 +23,7 @@ import {
   TextInput,
   InfoBanner,
 } from "./parts";
+import { adjustmentTypeLabel } from "./labels";
 
 /* ── Channel labels ────────────────────────────────────────────────── */
 const CHANNEL_LABEL: Record<string, string> = {
@@ -537,7 +538,7 @@ function SourceSection({
         />
         <Row
           label="Type"
-          value={m.adjustment_type?.replace(/_/g, " ") ?? "—"}
+          value={m.adjustment_type ? adjustmentTypeLabel(m.adjustment_type) : "—"}
         />
         <Row label="Reason" value={m.adjustment_reason ?? "—"} />
         <Row

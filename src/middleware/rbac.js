@@ -196,10 +196,52 @@ function requireCeo(req, _res, next) {
   return next();
 }
 
+/** Role names that make a user one of the business's executives (CEO / COO).
+ *  Same name-matched convention grants.repo.listExecutives and the expense
+ *  workflow's "CEO or COO" stage use (migration 000367). */
+const EXECUTIVE_ROLE_NAMES = ["owner", "chief_operating_officer"];
+
+/**
+ * True when the caller is the CEO, or holds an executive role valid under the
+ * current brand context. Brand-scoped like requirePermission: a COO grant made
+ * for one business does not make the user an executive of the other.
+ */
+async function isExecutive(req) {
+  if (!req.user) return false;
+  if (req.user.is_ceo) return true;
+  const role_ids = activeRoleIds(req);
+  if (role_ids.length === 0) return false;
+  const { query } = require("../config/database");
+  const { rows } = await query(
+    `SELECT 1 FROM shared.roles
+      WHERE role_id = ANY($1::uuid[]) AND role_name = ANY($2::text[])
+      LIMIT 1`,
+    [role_ids, EXECUTIVE_ROLE_NAMES],
+  );
+  return rows.length > 0;
+}
+
+/**
+ * Executive-only gate — the CEO or the COO. For overrides the business leaves
+ * to its executives alone (e.g. Stock → CEO Override). No permission-matrix
+ * grant can satisfy it.
+ */
+async function requireExecutive(req, _res, next) {
+  if (!req.user) {
+    throw new AppError("AUTH_REQUIRED", "Authentication required", 401);
+  }
+  if (!(await isExecutive(req))) {
+    throw new AppError("PERMISSION_DENIED", "This action is reserved to the CEO or COO", 403);
+  }
+  return next();
+}
+
 module.exports = {
   requirePermission,
   approveGatedScope,
   requireCeo,
+  requireExecutive,
+  isExecutive,
   contactTypeScope,
   activeRoleIds,
 };

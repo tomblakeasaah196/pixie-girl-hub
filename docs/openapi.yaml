@@ -9082,6 +9082,75 @@ paths:
         x-is-write: true,
         responses: { "200": { description: Posted } },
       }
+  /stock/overrides/eligibility:
+    get:
+      {
+        summary: Whether the caller may file CEO Overrides (CEO or COO under this brand),
+        tags: [stock],
+        parameters: [{ $ref: "#/components/parameters/BrandContext" }],
+        x-required-permission: "stock.view",
+        x-entity-scope: brand,
+        responses: { "200": { description: "{ allowed: boolean }" } },
+      }
+  /stock/overrides:
+    post:
+      {
+        summary: "CEO Override — add or deduct units of one base product, posted at once as a 'ceo_override' adjustment (deduct takes available units only)",
+        tags: [stock],
+        parameters: [{ $ref: "#/components/parameters/BrandContext" }],
+        requestBody:
+          {
+            required: true,
+            content:
+              {
+                application/json:
+                  {
+                    schema:
+                      {
+                        type: object,
+                        required: [direction, product_id, quantity],
+                        properties:
+                          {
+                            direction: { type: string, enum: [add, deduct] },
+                            product_id: { type: string, format: uuid },
+                            quantity: { type: integer, minimum: 1 },
+                            location_id: { type: string, format: uuid, description: "Omitted → default stock location" },
+                            note: { type: string, maxLength: 300 },
+                          },
+                      },
+                  },
+              },
+          },
+        x-required-permission: "CEO or COO (requireExecutive)",
+        x-entity-scope: brand,
+        x-is-write: true,
+        responses:
+          {
+            "201": { description: Posted override (adjustment number, on hand before/after, undo_until) },
+            "403": { description: Not the CEO or COO },
+            "409": { description: Deduction exceeds available units },
+          },
+      }
+  /stock/overrides/{adjId}/undo:
+    post:
+      {
+        summary: Undo a CEO Override (its author only, once, within the undo window) — files the exact reverse,
+        tags: [stock],
+        parameters:
+          [
+            { $ref: "#/components/parameters/BrandContext" },
+            {
+              name: adjId,
+              in: path,
+              required: true,
+              schema: { type: string, format: uuid },
+            },
+          ],
+        x-required-permission: "CEO or COO (requireExecutive)",
+        x-entity-scope: brand,
+        x-is-write: true,
+        responses: { "201": { description: Reversal posted }, "409": { description: Already undone / window passed / units already sold } },
+      }
   /stock/transfers:
     get:
       {

@@ -93,6 +93,19 @@ function ToastCard({ item }: { item: ToastItem }) {
             </p>
           )}
 
+          {item.action && (
+            <button
+              type="button"
+              onClick={() => {
+                item.action?.onClick();
+                dismiss(item.id);
+              }}
+              className="mt-2 inline-flex items-center rounded-[8px] px-3 py-1.5 text-[12px] font-semibold bg-text-primary/[0.08] text-text-primary hover:bg-text-primary/[0.14] transition-colors"
+            >
+              {item.action.label}
+            </button>
+          )}
+
           {item.report && (
             <div className="mt-2.5">
               <p className="mb-1.5 text-[11px] text-text-muted">

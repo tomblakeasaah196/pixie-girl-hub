@@ -6,6 +6,7 @@
 
 const service = require("./stock.service");
 const { parsePagination } = require("../../utils/pagination");
+const { isExecutive } = require("../../middleware/rbac");
 
 const base = (req) => ({
   brand: req.brand,
@@ -139,7 +140,11 @@ async function listAdjustments(req, res) {
   res.json({
     data: await service.listAdjustments({
       brand: req.brand,
-      filters: { status: req.query.status, location_id: req.query.location_id },
+      filters: {
+        status: req.query.status,
+        location_id: req.query.location_id,
+        adjustment_type: req.query.adjustment_type,
+      },
       page,
       page_size,
     }),
@@ -180,6 +185,19 @@ const rejectAdjustment = async (req, res) =>
 const postAdjustment = async (req, res) =>
   res.json({
     data: await service.postAdjustment({ ...base(req), id: req.params.adjId }),
+  });
+
+// CEO Override — whether this caller sees the quick add / deduct buttons
+// (CEO or COO under the current brand), the override itself, and its Undo.
+const overrideEligibility = async (req, res) =>
+  res.json({ data: { allowed: await isExecutive(req) } });
+const createCeoOverride = async (req, res) =>
+  res.status(201).json({
+    data: await service.ceoOverride({ ...base(req), input: req.body }),
+  });
+const undoCeoOverride = async (req, res) =>
+  res.status(201).json({
+    data: await service.undoCeoOverride({ ...base(req), id: req.params.adjId }),
   });
 
 // Transfers
@@ -340,6 +358,9 @@ module.exports = {
   listAdjustments,
   getAdjustment,
   createAdjustment,
+  overrideEligibility,
+  createCeoOverride,
+  undoCeoOverride,
   submitAdjustment,
   approveAdjustment,
   rejectAdjustment,

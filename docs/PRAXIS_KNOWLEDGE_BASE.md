@@ -842,6 +842,16 @@ stock between locations, transfers, adjustments, low-stock alerts.
   **Low** chip (below the reorder point), or the **Alerts** tab for the alert
   queue.
 - *Receive incoming goods?* Stock → **Goods Reception** tab.
+- *CEO / COO: add or deduct stock right now, without an approval?* Stock →
+  **Overview** → **Add stock** or **Deduct stock** (`/stock?tab=overview`).
+  Only the CEO and the COO see these two buttons. Pick Add or Deduct, the
+  location (the default one is pre-selected), search and tap the base product,
+  set the quantity (1 / 2 / 5 / 10 or type it) and push. It posts at once as a
+  **CEO Override** adjustment — no approval loop — and the toast offers
+  **Undo** for a few seconds. The sheet stays open for the next product.
+  A deduction can only take **available** units (reserved stock belongs to open
+  orders). Every override is listed on Stock → **Adjustments** with the
+  **CEO Override** tag; filter by type → **CEO Override** to see them all.
 - *Move / transfer stock between locations?* Stock → **Transfers** → **New Transfer**
   / **Create Transfer**.
 - *Do a stock count / stocktake?* Stock → **Adjustments** → **New Stocktake**
@@ -2187,6 +2197,7 @@ Use this as the fast lookup. Format: **task → module (group) → link**.
 
 **Stock & products**
 - Receive goods → Stock (Operate) → `/stock` (Goods Reception)
+- Quick add / deduct stock (CEO / COO only) → Stock → `/stock` (Overview → Add stock / Deduct stock)
 - Transfer stock → Stock → `/stock` (Transfers → New Transfer)
 - Do a stocktake → Stock → `/stock` (Adjustments → New Stocktake)
 - See low stock → Stock → `/stock` (Alerts)

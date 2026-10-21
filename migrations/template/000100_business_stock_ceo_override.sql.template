@@ -1,0 +1,35 @@
+-- ============================================================
+-- TEMPLATE 000100 — CEO Override stock adjustments (Stock → Overview)
+-- Pixie Girl Hub · JBS Praxis · V2.2
+--
+-- Substitute {{BUSINESS}} with the brand schema (pixiegirl / faitlynhair).
+-- Applied to NEW brands by bootstrap and to EXISTING brands by
+-- repair-business-schema.js (and migration 000396). No new table here on
+-- purpose: the runner re-runs sentinel-less templates on every repair, which
+-- is safe because every statement is idempotent.
+--
+-- WHY (owner directive, Oct 2026): the CEO / COO need to add or deduct units
+-- of any base product in a few taps, straight from Stock → Overview, without
+-- the draft → submit → approve → post loop a count correction goes through.
+-- They ARE the approvers, so the override posts at once and is filed as its
+-- own adjustment type, 'ceo_override', so it stands out in the Adjustments
+-- list and the movement ledger.
+--
+-- reverses_adjustment_id links the one-tap Undo to the override it reverses.
+-- The partial unique index means an override can be undone at most once,
+-- even if Undo is double-tapped.
+-- ============================================================
+
+ALTER TABLE {{BUSINESS}}.stock_adjustments
+  DROP CONSTRAINT IF EXISTS stock_adjustments_adjustment_type_check;
+ALTER TABLE {{BUSINESS}}.stock_adjustments
+  ADD CONSTRAINT stock_adjustments_adjustment_type_check
+  CHECK (adjustment_type IN ('count','damage','theft','found','quality_reject','sample','other','ceo_override'));
+
+ALTER TABLE {{BUSINESS}}.stock_adjustments
+  ADD COLUMN IF NOT EXISTS reverses_adjustment_id UUID
+    REFERENCES {{BUSINESS}}.stock_adjustments (adjustment_id) ON DELETE SET NULL;
+
+CREATE UNIQUE INDEX IF NOT EXISTS uq_{{BUSINESS}}_stock_adjustments_reverses
+  ON {{BUSINESS}}.stock_adjustments (reverses_adjustment_id)
+  WHERE reverses_adjustment_id IS NOT NULL;

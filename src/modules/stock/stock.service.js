@@ -1035,6 +1035,241 @@ async function postAdjustment({ brand, user, request_id, id }) {
   });
 }
 
+// ── CEO Override (Stock → Overview quick add / deduct) ───
+// The CEO / COO add or deduct units of a base product in one tap. They are
+// the approvers, so the override is filed as its own adjustment type
+// ('ceo_override') and posted at once — no draft → submit → approve loop.
+// The route gate (requireExecutive) is the only thing that decides WHO may
+// call this; everything here is about keeping the shelf and the books right.
+
+// Server-side Undo window. The client offers Undo for ~10 s; the margin here
+// absorbs a slow network, not a change of heart a minute later.
+const OVERRIDE_UNDO_WINDOW_MS = 2 * 60 * 1000;
+
+const sumOf = (rows, key) => rows.reduce((n, r) => n + Number(r[key] || 0), 0);
+
+/**
+ * File one posted 'ceo_override' adjustment: header, one line per variant,
+ * one adjustment_in/out movement per line (through applyMovement, so costing
+ * and the GL post with it), then stamp it approved + posted by the actor.
+ * `lines` = [{ variant_id, on_hand, delta }]; zero deltas are dropped.
+ */
+async function fileOverride({ client, brand, user, location_id, reason, reverses_adjustment_id, lines }) {
+  const adj = await repo.createAdjustment({
+    client,
+    brand,
+    header: { location_id, adjustment_type: "ceo_override", reason, reverses_adjustment_id },
+    user_id: user.user_id,
+  });
+  const moved = [];
+  for (const l of lines.filter((x) => x.delta !== 0)) {
+    await repo.addAdjustmentLine({
+      client,
+      brand,
+      adjustment_id: adj.adjustment_id,
+      line: {
+        variant_id: l.variant_id,
+        system_count: l.on_hand,
+        physical_count: l.on_hand + l.delta,
+      },
+    });
+    const m = await applyMovement({
+      client,
+      brand,
+      user_id: user.user_id,
+      input: {
+        variant_id: l.variant_id,
+        location_id,
+        quantity: l.delta,
+        movement_type: l.delta > 0 ? "adjustment_in" : "adjustment_out",
+        reference_type: "adjustment",
+        reference_id: adj.adjustment_id,
+        notes: reason,
+      },
+    });
+    moved.push(m);
+  }
+  const posted = await repo.markAdjustmentPosted({
+    client,
+    brand,
+    id: adj.adjustment_id,
+    approved_by: user.user_id,
+  });
+  for (const m of moved)
+    events.emit("moved", {
+      brand,
+      variant_id: m.variant_id,
+      location_id: m.location_id,
+      movement_type: m.movement_type,
+      quantity: m.quantity,
+    });
+  events.emit("adjustment.posted", { brand, id: adj.adjustment_id });
+  return posted;
+}
+
+/**
+ * Split a deduction of `quantity` across the product's variants at one
+ * location, most available first. Only AVAILABLE units can go (owner
+ * decision): reserved units belong to open orders, so an override never
+ * takes them. Throws a 409 naming what is actually there.
+ */
+function planDeduction({ levels, quantity, location, product }) {
+  const available = levels.reduce((n, l) => n + Math.max(0, Number(l.available)), 0);
+  if (quantity > available) {
+    const reserved = sumOf(levels, "reserved");
+    throw new AppError(
+      "INSUFFICIENT_STOCK",
+      `Deduct ${quantity} blocked: only ${available} available`,
+      409,
+      {
+        user_message:
+          `Only ${available} of ${product.name} available at ${location.display_name}` +
+          (reserved > 0 ? ` (${reserved} more reserved for orders).` : "."),
+        metadata: { requested: quantity, available, reserved },
+      },
+    );
+  }
+  let left = quantity;
+  const lines = [];
+  for (const l of levels) {
+    if (left === 0) break;
+    const take = Math.min(left, Math.max(0, Number(l.available)));
+    if (take === 0) continue;
+    lines.push({ variant_id: l.variant_id, on_hand: Number(l.on_hand), delta: -take });
+    left -= take;
+  }
+  return lines;
+}
+
+async function ceoOverride({ brand, user, request_id, input }) {
+  const quantity = Number(input.quantity);
+  return transaction(async (client) => {
+    const product = await repo.baseProductForOverride({ client, brand, product_id: input.product_id });
+    if (!product) throw new NotFoundError("Base product");
+    const location = input.location_id
+      ? await repo.getActiveLocation({ client, brand, location_id: input.location_id })
+      : await repo.getDefaultLocation({ client, brand });
+    if (!location)
+      throw new AppError("NO_STOCK_LOCATION", "No active stock location", 422, {
+        user_message: "Pick an active stock location first.",
+      });
+
+    const levels = await repo.lockProductLevelsAtLocation({
+      client, brand, product_id: product.product_id, location_id: location.location_id,
+    });
+    let lines;
+    if (input.direction === "add") {
+      // Same landing spot as Goods Reception: the product's default variant.
+      const variant = await repo.defaultVariantForProduct({ client, brand, product_id: product.product_id });
+      const v = variant && (await repo.variantForIntake({ client, brand, variant_id: variant.variant_id }));
+      if (!variant || v?.track_stock === false)
+        throw new AppError("NO_STOCK_VARIANT", "Active stock-bearing SKU not found", 422, {
+          user_message: `${product.name} has no stock-tracked variant to add to.`,
+        });
+      const current = levels.find((l) => l.variant_id === variant.variant_id);
+      lines = [{ variant_id: variant.variant_id, on_hand: Number(current?.on_hand || 0), delta: quantity }];
+    } else {
+      lines = planDeduction({ levels, quantity, location, product });
+    }
+
+    const verb = input.direction === "add" ? "Added" : "Deducted";
+    const reason = `CEO Override — ${verb} ${quantity} × ${product.name}` +
+      (input.note ? ` · ${input.note}` : "");
+    const posted = await fileOverride({
+      client, brand, user, location_id: location.location_id, reason, lines,
+    });
+
+    const onHandBefore = sumOf(levels, "on_hand");
+    const delta = input.direction === "add" ? quantity : -quantity;
+    await A(
+      brand,
+      user.user_id,
+      "stock.adjustment.ceo_override",
+      "stock_adjustment",
+      posted.adjustment_id,
+      { direction: input.direction, quantity, product_id: product.product_id, location_id: location.location_id },
+      request_id,
+    );
+    return {
+      adjustment_id: posted.adjustment_id,
+      adjustment_number: posted.adjustment_number,
+      direction: input.direction,
+      quantity,
+      product,
+      location: { location_id: location.location_id, display_name: location.display_name },
+      on_hand_before: onHandBefore,
+      on_hand_after: onHandBefore + delta,
+      undo_until: new Date(new Date(posted.created_at).getTime() + OVERRIDE_UNDO_WINDOW_MS).toISOString(),
+    };
+  });
+}
+
+/**
+ * One-tap Undo of a CEO Override the same person just filed: files the exact
+ * reverse as a new 'ceo_override' linked by reverses_adjustment_id (a unique
+ * index makes a double-tapped Undo a no-op 409, never a double reversal).
+ */
+async function undoCeoOverride({ brand, user, request_id, id }) {
+  return transaction(async (client) => {
+    const adj = await repo.lockAdjustment({ client, brand, id });
+    if (!adj || adj.adjustment_type !== "ceo_override" || adj.status !== "posted")
+      throw new NotFoundError("CEO override");
+    if (adj.reverses_adjustment_id)
+      throw new AppError("NOT_UNDOABLE", "An undo cannot itself be undone", 409, {
+        user_message: "That was already an undo — file a new override instead.",
+      });
+    if (adj.created_by !== user.user_id)
+      throw new PermissionDeniedError("Only the person who filed an override can undo it");
+    if (Date.now() - new Date(adj.created_at).getTime() > OVERRIDE_UNDO_WINDOW_MS)
+      throw new AppError("UNDO_EXPIRED", "Undo window has passed", 409, {
+        user_message: "Too late to undo — file a new override to correct it.",
+      });
+    if (await repo.findReversal({ client, brand, id }))
+      throw new AppError("ALREADY_UNDONE", "Override already undone", 409, {
+        user_message: `${adj.adjustment_number} was already undone.`,
+      });
+
+    const original = await repo.listAdjustmentLines({ client, brand, adjustment_id: id });
+    const lines = [];
+    for (const l of original) {
+      const level = await repo.lockLevel({
+        client, brand, variant_id: l.variant_id, location_id: adj.location_id,
+      });
+      const back = -Number(l.delta);
+      // Reversing an ADD takes units off the shelf: same available-only rule.
+      if (back < 0 && Number(level?.available || 0) < -back)
+        throw new AppError("INSUFFICIENT_STOCK", "Units already sold or reserved", 409, {
+          user_message: "Some of those units were already sold or reserved — undo isn't possible now.",
+        });
+      lines.push({ variant_id: l.variant_id, on_hand: Number(level?.on_hand || 0), delta: back });
+    }
+
+    const posted = await fileOverride({
+      client,
+      brand,
+      user,
+      location_id: adj.location_id,
+      reason: `CEO Override — Undo of ${adj.adjustment_number}`,
+      reverses_adjustment_id: id,
+      lines,
+    });
+    await A(
+      brand,
+      user.user_id,
+      "stock.adjustment.ceo_override_undo",
+      "stock_adjustment",
+      posted.adjustment_id,
+      { reverses: adj.adjustment_number },
+      request_id,
+    );
+    return {
+      adjustment_id: posted.adjustment_id,
+      adjustment_number: posted.adjustment_number,
+      reverses_adjustment_number: adj.adjustment_number,
+    };
+  });
+}
+
 // ── Transfers (dispatch → transfer_out, receive → transfer_in) ──
 function listTransfers({ brand, filters, page, page_size }) {
   const offset = (page - 1) * page_size;
@@ -1772,6 +2007,9 @@ module.exports = {
   approveAdjustment,
   rejectAdjustment,
   postAdjustment,
+  ceoOverride,
+  undoCeoOverride,
+  planDeduction,
   listTransfers,
   getTransfer,
   createTransfer,

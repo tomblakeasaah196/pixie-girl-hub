@@ -594,8 +594,8 @@ async function createAdjustment({ client, brand, header, user_id }) {
   const num = await nextDocNumber({ client, brand, type: "stock_adjustment" });
   const { rows } = await ex(client)(
     `INSERT INTO ${t(brand, "stock_adjustments")}
-       (adjustment_number, location_id, adjustment_type, reason, evidence_document_id, approval_required_above_units, created_by)
-     VALUES ($1,$2,$3,$4,$5,$6,$7) RETURNING *`,
+       (adjustment_number, location_id, adjustment_type, reason, evidence_document_id, approval_required_above_units, created_by${header.reverses_adjustment_id ? ", reverses_adjustment_id" : ""})
+     VALUES ($1,$2,$3,$4,$5,$6,$7${header.reverses_adjustment_id ? ",$8" : ""}) RETURNING *`,
     [
       num,
       header.location_id,
@@ -604,6 +604,8 @@ async function createAdjustment({ client, brand, header, user_id }) {
       header.evidence_document_id || null,
       header.approval_required_above_units ?? null,
       user_id,
+      // Only a CEO Override's Undo carries this (column added by 000396).
+      ...(header.reverses_adjustment_id ? [header.reverses_adjustment_id] : []),
     ],
   );
   return rows[0];
@@ -686,6 +688,10 @@ async function listAdjustments({
     where.push(`location_id = $${i++}`);
     params.push(filters.location_id);
   }
+  if (filters.adjustment_type) {
+    where.push(`adjustment_type = $${i++}`);
+    params.push(filters.adjustment_type);
+  }
   const w = where.length ? `WHERE ${where.join(" AND ")}` : "";
   const run = ex(client);
   const { rows: c } = await run(
@@ -728,6 +734,82 @@ async function setAdjustmentStatus({ client, brand, id, status, approved_by }) {
   const { rows } = await ex(client)(
     `UPDATE ${t(brand, "stock_adjustments")} SET status = $2${extra} WHERE adjustment_id = $1 RETURNING *`,
     params,
+  );
+  return rows[0] || null;
+}
+
+// ── CEO Override (Stock → Overview quick add / deduct) ───
+/** An active stock location by id, or null. */
+async function getActiveLocation({ client, brand, location_id }) {
+  const { rows } = await ex(client)(
+    `SELECT * FROM ${t(brand, "stock_locations")}
+      WHERE location_id = $1 AND is_active = true`,
+    [location_id],
+  );
+  return rows[0] || null;
+}
+
+/** The base product an override names: name + code for the receipt. */
+async function baseProductForOverride({ client, brand, product_id }) {
+  const { rows } = await ex(client)(
+    `SELECT product_id, name, product_code
+       FROM ${t(brand, "products")}
+      WHERE product_id = $1 AND catalogue_role = 'base' AND is_deleted = false`,
+    [product_id],
+  );
+  return rows[0] || null;
+}
+
+/**
+ * Every active variant of `product_id` holding a level row at `location_id`,
+ * locked (FOR UPDATE), most available first — the shelf a CEO deduction draws
+ * from. Locking all of them before reading `available` is what stops two
+ * quick taps (or a sale landing between them) from over-drawing the shelf.
+ */
+async function lockProductLevelsAtLocation({ client, brand, product_id, location_id }) {
+  const { rows } = await client.query(
+    `SELECT pv.variant_id, pv.sku, sl.on_hand, sl.reserved, sl.available
+       FROM ${t(brand, "product_variants")} pv
+       JOIN ${t(brand, "stock_levels")} sl
+         ON sl.variant_id = pv.variant_id AND sl.location_id = $2
+      WHERE pv.product_id = $1 AND pv.is_active = true
+      ORDER BY sl.available DESC, pv.display_order ASC, pv.created_at ASC
+      FOR UPDATE OF sl`,
+    [product_id, location_id],
+  );
+  return rows;
+}
+
+/** Lock one adjustment header (FOR UPDATE) — serialises a double-tapped Undo. */
+async function lockAdjustment({ client, brand, id }) {
+  const { rows } = await client.query(
+    `SELECT * FROM ${t(brand, "stock_adjustments")}
+      WHERE adjustment_id = $1 FOR UPDATE`,
+    [id],
+  );
+  return rows[0] || null;
+}
+
+/** The adjustment that reversed `id`, if one was filed. */
+async function findReversal({ client, brand, id }) {
+  const { rows } = await ex(client)(
+    `SELECT adjustment_id, adjustment_number
+       FROM ${t(brand, "stock_adjustments")}
+      WHERE reverses_adjustment_id = $1
+      LIMIT 1`,
+    [id],
+  );
+  return rows[0] || null;
+}
+
+/** Stamp a self-approved adjustment approved + posted in one write. */
+async function markAdjustmentPosted({ client, brand, id, approved_by }) {
+  const { rows } = await ex(client)(
+    `UPDATE ${t(brand, "stock_adjustments")}
+        SET status = 'posted', approved_by = $2, approved_at = now(), posted_at = now()
+      WHERE adjustment_id = $1
+      RETURNING *`,
+    [id, approved_by],
   );
   return rows[0] || null;
 }
@@ -1547,6 +1629,12 @@ async function locationsWithStock({ client, brand }) {
 }
 
 module.exports = {
+  getActiveLocation,
+  baseProductForOverride,
+  lockProductLevelsAtLocation,
+  lockAdjustment,
+  findReversal,
+  markAdjustmentPosted,
   listLocations,
   getDefaultLocation,
   createLocation,

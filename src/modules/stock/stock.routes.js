@@ -7,7 +7,7 @@
 const express = require("express");
 const c = require("./stock.controller");
 const v = require("./stock.validator");
-const { requirePermission } = require("../../middleware/rbac");
+const { requirePermission, requireExecutive } = require("../../middleware/rbac");
 
 const router = express.Router();
 const can = (a) => requirePermission("stock", a);
@@ -83,6 +83,13 @@ router.post("/adjustments/:adjId/submit", can("edit"), c.submitAdjustment);
 router.post("/adjustments/:adjId/approve", can("approve"), c.approveAdjustment);
 router.post("/adjustments/:adjId/reject", can("approve"), c.rejectAdjustment);
 router.post("/adjustments/:adjId/post", can("approve"), c.postAdjustment);
+
+// CEO Override (Stock → Overview quick add / deduct). CEO / COO only — no
+// permission-matrix grant opens it. Posts at once as a 'ceo_override'
+// adjustment; Undo files the exact reverse within a short window.
+router.get("/overrides/eligibility", can("view"), c.overrideEligibility);
+router.post("/overrides", requireExecutive, v.validateCeoOverride, c.createCeoOverride);
+router.post("/overrides/:adjId/undo", requireExecutive, c.undoCeoOverride);
 
 // Transfers (between locations; dispatch/receive → movements)
 router.get("/transfers", can("view"), c.listTransfers);

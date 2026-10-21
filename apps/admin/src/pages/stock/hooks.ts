@@ -98,6 +98,7 @@ export function useStockMovement(id: string | null) {
 export function useStockAdjustments(params: {
   status?: string;
   location_id?: string;
+  adjustment_type?: string;
   page?: number;
   page_size?: number;
 }) {
@@ -106,6 +107,41 @@ export function useStockAdjustments(params: {
     queryKey: [brand, "stock", "adjustments", params],
     queryFn: () => stockApi.listAdjustments(params),
   });
+}
+
+/** CEO / COO only: gates the CEO Override buttons (the API enforces too). */
+export function useOverrideEligibility() {
+  const brand = useBrand();
+  return useQuery({
+    queryKey: [brand, "stock", "override-eligibility"],
+    queryFn: () => stockApi.overrideEligibility(),
+    staleTime: 5 * 60 * 1000,
+  });
+}
+
+/** CEO Override push + its Undo. Every stock read that shows a count is
+ *  refreshed, so the Overview tiles move the moment the push lands. */
+export function useCeoOverride() {
+  const brand = useBrand();
+  const qc = useQueryClient();
+  const refresh = () =>
+    ["levels", "products", "valuation", "movements", "adjustments", "alerts"].forEach(
+      (k) => qc.invalidateQueries({ queryKey: [brand, "stock", k] }),
+    );
+  return {
+    push: useMutation({
+      mutationFn: stockApi.ceoOverride,
+      onSuccess: refresh,
+    }),
+    undo: useMutation({
+      mutationFn: stockApi.undoCeoOverride,
+      onSuccess: (res) => {
+        refresh();
+        toast.success(`Undone — ${res.reverses_adjustment_number} reversed`);
+      },
+      onError: onWriteError("undo the override"),
+    }),
+  };
 }
 
 export function useStockAdjustment(id: string | null) {

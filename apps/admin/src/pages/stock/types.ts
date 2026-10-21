@@ -164,6 +164,33 @@ export interface StockAdjustment {
   lines: AdjustmentLine[];
 }
 
+/** CEO Override (Stock → Overview quick add / deduct) — what one push did. */
+export interface CeoOverrideInput {
+  direction: "add" | "deduct";
+  product_id: string;
+  quantity: number;
+  location_id?: string;
+  note?: string;
+}
+
+export interface CeoOverrideResult {
+  adjustment_id: string;
+  adjustment_number: string;
+  direction: "add" | "deduct";
+  quantity: number;
+  product: { product_id: string; name: string; product_code: string };
+  location: { location_id: string; display_name: string };
+  on_hand_before: number;
+  on_hand_after: number;
+  undo_until: string;
+}
+
+export interface CeoOverrideUndoResult {
+  adjustment_id: string;
+  adjustment_number: string;
+  reverses_adjustment_number: string;
+}
+
 export interface AdjustmentLine {
   line_id: string;
   adjustment_id: string;

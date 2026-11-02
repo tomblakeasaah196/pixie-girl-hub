@@ -9,6 +9,7 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { api, getAccessToken } from "@/lib/api";
 import { useBusinessStore } from "@/stores/business";
+import { saveBlob } from "@/lib/save-file";
 
 function useBrand() {
   return useBusinessStore((s) => s.activeKey);
@@ -671,14 +672,7 @@ export async function downloadAuditExport(
   });
   if (!res.ok) throw new Error("Export failed");
   const blob = await res.blob();
-  const url = URL.createObjectURL(blob);
-  const a = document.createElement("a");
-  a.href = url;
-  a.download = `audit-log.${format}`;
-  document.body.appendChild(a);
-  a.click();
-  a.remove();
-  URL.revokeObjectURL(url);
+  await saveBlob(blob, `audit-log.${format}`);
 }
 
 export async function downloadReviewExport(
@@ -695,12 +689,5 @@ export async function downloadReviewExport(
   });
   if (!res.ok) throw new Error("Export failed");
   const blob = await res.blob();
-  const url = URL.createObjectURL(blob);
-  const a = document.createElement("a");
-  a.href = url;
-  a.download = `access-review-${reviewId}.${format}`;
-  document.body.appendChild(a);
-  a.click();
-  a.remove();
-  URL.revokeObjectURL(url);
+  await saveBlob(blob, `access-review-${reviewId}.${format}`);
 }

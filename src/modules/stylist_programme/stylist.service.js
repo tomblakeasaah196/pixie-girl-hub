@@ -441,7 +441,7 @@ async function openAssignment({ brand, user, request_id, input }) {
           bodyHtml: `<p>A <strong>${input.service_key}</strong> assignment is
             open to you. Offers close ${formatDateTime(result.offer_expires_at)} — first to accept wins.</p>`,
           ctaLabel: "View the offer",
-          ctaPath: "/offers",
+          ctaPath: "/dashboard/offers",
         },
       })
       .catch(() => {});
@@ -474,7 +474,7 @@ async function addOffers({ brand, user, request_id, assignment_id, stylist_ids }
           bodyHtml: `<p>A <strong>${a.service_key}</strong> assignment is open
             to you — first to accept wins.</p>`,
           ctaLabel: "View the offer",
-          ctaPath: "/offers",
+          ctaPath: "/dashboard/offers",
         },
       })
       .catch(() => {});
@@ -1246,7 +1246,7 @@ async function markPayoutPaid({ brand, user, request_id, id, transfer_code }) {
           ${updated.currency} ${updated.net_amount} — has been transferred to
           your registered account. Your statement is available in the portal.</p>`,
         ctaLabel: "View statement",
-        ctaPath: "/earnings",
+        ctaPath: "/dashboard/earnings",
       },
     })
     .catch(() => {});

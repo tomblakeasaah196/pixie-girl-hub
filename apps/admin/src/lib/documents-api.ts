@@ -16,6 +16,7 @@ import {
 import { api, getAccessToken } from "@/lib/api";
 import { useBusinessStore } from "@/stores/business";
 import type { Tone } from "@/components/ui/primitives";
+import { saveBlob } from "@/lib/save-file";
 
 export function useBrand() {
   return useBusinessStore((s) => s.activeKey);
@@ -151,14 +152,11 @@ export async function downloadDocument(doc: DocumentRow): Promise<void> {
   });
   if (!res.ok) throw new Error(`Download failed (${res.status})`);
   const blob = await res.blob();
-  const url = URL.createObjectURL(blob);
-  const a = document.createElement("a");
-  a.href = url;
-  a.download = doc.title || doc.document_number || "document";
-  document.body.appendChild(a);
-  a.click();
-  a.remove();
-  URL.revokeObjectURL(url);
+  // The server's filename carries the extension (the title usually doesn't),
+  // which the iPhone share sheet needs to recognise a PDF.
+  const disposition = res.headers.get("Content-Disposition") || "";
+  const served = /filename="?([^";]+)"?/.exec(disposition)?.[1];
+  await saveBlob(blob, served || doc.title || doc.document_number || "document");
 }
 
 // ════════════════════════════════════════════════════════════

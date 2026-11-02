@@ -33,6 +33,7 @@ import {
 import { useBusinessStore } from "@/stores/business";
 import { useUpdateContact, usePreferences, useContactSummary } from "./hooks";
 import type { Contact } from "./types";
+import { saveBlob } from "@/lib/save-file";
 
 // ──────────────────────────────────────────────────────────────────────────
 // Shared contact-profile tabs (universal to every stakeholder): Tasks,
@@ -423,12 +424,7 @@ export function DocumentsTab({ contactId }: { contactId: string }) {
     });
     if (!res.ok) return;
     const blob = await res.blob();
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement("a");
-    a.href = url;
-    a.download = d.file_name || d.title || "document";
-    a.click();
-    URL.revokeObjectURL(url);
+    await saveBlob(blob, d.file_name || d.title || "document");
   };
 
   return (

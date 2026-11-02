@@ -29,6 +29,7 @@ import { useAuthStore } from "@/stores/auth";
 import { useToastStore } from "@/components/notifications/NotificationToast";
 import { toastReport } from "@/lib/error-report";
 import { saveFileFromUrl } from "@/lib/api";
+import { shareFile, toFile } from "@/lib/save-file";
 import { formatDateTime, formatDate, money } from "@/lib/format";
 import { invoiceDocumentUrl } from "@/lib/public-documents";
 import {
@@ -170,26 +171,19 @@ export function InvoiceDetail({
       if (typeof navigator.share === "function") {
         // Share the actual PDF FILE (or the canonical link when the device
         // can't share files). Never a blob: URL — a file payload can't be
-        // scoped to this browser session.
+        // scoped to this browser session. shareFile raises the "file ready"
+        // sheet when rendering the PDF outlasted the tap (iPhone), instead
+        // of failing.
         if (typeof navigator.canShare === "function") {
           const { url } = await pdf.mutateAsync();
           const res = await fetch(url, { credentials: "include" });
           if (res.ok) {
-            const blob = await res.blob();
-            const file = new File(
-              [blob],
+            const file = toFile(
+              await res.blob(),
               `${invoice.invoice_number || "invoice"}.pdf`,
-              { type: "application/pdf" },
             );
-            if (navigator.canShare({ files: [file] })) {
-              await navigator.share({
-                title,
-                text: `Invoice ${invoice.invoice_number}`,
-                files: [file],
-                url: publicLink,
-              });
+            if (await shareFile({ file, title, text: title, url: publicLink }))
               return;
-            }
           }
         }
         await navigator.share({ title, url: publicLink });
@@ -199,6 +193,12 @@ export function InvoiceDetail({
       await handleCopyLink();
     } catch (err) {
       if (err instanceof Error && err.name === "AbortError") return;
+      // The link-only share lost its tap too — the copy is the honest
+      // fallback (it never needs a gesture-bound sheet).
+      if (err instanceof Error && err.name === "NotAllowedError") {
+        await handleCopyLink();
+        return;
+      }
       fireToast(
         "Share failed",
         err instanceof Error

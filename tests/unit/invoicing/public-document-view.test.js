@@ -489,3 +489,66 @@ describe("public document controllers", () => {
     expect(res.data).toBe(PDF_BYTES);
   });
 });
+
+// ── Bare hub /<uuid> links (the "blob:" incident) ──────────────────────────
+// A customer was sent `blob:https://hub…/<uuid>` copied out of a staff phone's
+// PDF viewer; tapping it opened `https://hub…/<uuid>` and showed the staff
+// sign-in. The SPA now asks this resolver what the uuid is before showing
+// anything: a real invoice/receipt id goes to its document, anything else gets
+// an explanation — never a login page.
+describe("resolvePublicLink", () => {
+  const ID = "1ac99cd1-393a-424b-9da9-8942a44d327f";
+
+  beforeEach(() => {
+    repo.findInvoiceByIdAnyBrand.mockReset();
+    repo.findReceiptByIdAnyBrand.mockReset();
+  });
+
+  test("an invoice id resolves to the canonical invoice document", async () => {
+    repo.findInvoiceByIdAnyBrand.mockResolvedValue({
+      brand: "pixiegirl",
+      invoice: { invoice_id: ID },
+    });
+    await expect(service.resolvePublicLink({ id: ID })).resolves.toEqual({
+      kind: "invoice",
+      url: `/api/public/documents/invoice/${ID}`,
+    });
+    expect(repo.findReceiptByIdAnyBrand).not.toHaveBeenCalled();
+  });
+
+  test("a receipt id resolves to the canonical receipt document", async () => {
+    repo.findInvoiceByIdAnyBrand.mockResolvedValue(null);
+    repo.findReceiptByIdAnyBrand.mockResolvedValue({
+      brand: "pixiegirl",
+      receipt: { receipt_id: ID },
+    });
+    await expect(service.resolvePublicLink({ id: ID })).resolves.toEqual({
+      kind: "receipt",
+      url: `/api/public/documents/receipt/${ID}`,
+    });
+  });
+
+  test("a blob-viewer uuid (no such document) is kind null", async () => {
+    repo.findInvoiceByIdAnyBrand.mockResolvedValue(null);
+    repo.findReceiptByIdAnyBrand.mockResolvedValue(null);
+    await expect(service.resolvePublicLink({ id: ID })).resolves.toEqual({
+      kind: null,
+    });
+  });
+
+  test("a non-uuid never reaches the database", async () => {
+    await expect(
+      service.resolvePublicLink({ id: "'; drop table x; --" }),
+    ).resolves.toEqual({ kind: null });
+    expect(repo.findInvoiceByIdAnyBrand).not.toHaveBeenCalled();
+  });
+
+  test("resolving never stamps a customer view", async () => {
+    repo.findInvoiceByIdAnyBrand.mockResolvedValue({
+      brand: "pixiegirl",
+      invoice: { invoice_id: ID },
+    });
+    await service.resolvePublicLink({ id: ID });
+    expect(repo.markFirstViewed).not.toHaveBeenCalled();
+  });
+});

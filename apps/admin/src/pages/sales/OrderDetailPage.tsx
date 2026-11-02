@@ -34,6 +34,7 @@ import {
   ExternalLink,
   Package,
   ArrowLeft,
+  Copy,
   AlertTriangle,
   Paperclip,
   Mail,
@@ -85,6 +86,7 @@ import { ChangeOrderModal } from "./ChangeOrderModal";
 import { useToastStore } from "@/components/notifications/NotificationToast";
 import { toastReport } from "@/lib/error-report";
 import { saveFileFromUrl } from "@/lib/api";
+import { invoiceDocumentUrl } from "@/lib/public-documents";
 import { formatDate, formatDateTime, money } from "@/lib/format";
 import {
   ORDER_STATUS,
@@ -2401,7 +2403,11 @@ export function OrderDetailPage() {
         })()}
 
       {order && payLinkOpen && (
-        <PayLinkModal order={order} onClose={() => setPayLinkOpen(false)} />
+        <PayLinkModal
+          order={order}
+          invoiceId={invoice?.invoice_id ?? null}
+          onClose={() => setPayLinkOpen(false)}
+        />
       )}
 
       {/* Change Order. Keyed on the order's updated_at so reopening it after a
@@ -2535,9 +2541,14 @@ function SpecificInstructionsCard({ order }: { order: SalesOrder }) {
 // Payments card above — this modal is only ever about the link.
 function PayLinkModal({
   order,
+  invoiceId,
   onClose,
 }: {
   order: SalesOrder;
+  /** The order's invoice — its customer link is the fallback when no
+   *  gateway will mint a pay link (so staff never improvise with a copied
+   *  PDF-viewer address, which opens the staff sign-in for a customer). */
+  invoiceId: string | null;
   onClose: () => void;
 }) {
   const balance = Number(order.balance_due_ngn);
@@ -2551,6 +2562,12 @@ function PayLinkModal({
   // Pay-link amount (₦). Empty = full balance.
   const [linkAmount, setLinkAmount] = useState("");
   const [err, setErr] = useState<string | null>(null);
+  // The minted link, kept on screen when the automatic copy was refused
+  // (iPhones only allow clipboard writes inside a fresh tap, and minting the
+  // link spends it). Saying "copied" when it wasn't left staff pasting
+  // whatever was on their clipboard before.
+  const [minted, setMinted] = useState<string | null>(null);
+  const invoiceLink = invoiceId ? invoiceDocumentUrl(invoiceId) : null;
 
   const notify = (
     title: string,
@@ -2573,8 +2590,19 @@ function PayLinkModal({
       created_at: new Date().toISOString(),
     });
 
+  const copyText = async (text: string, what: string) => {
+    try {
+      await navigator.clipboard.writeText(text);
+      notify(`${what} copied`, "Paste it into WhatsApp, Instagram or email.");
+      return true;
+    } catch {
+      return false;
+    }
+  };
+
   const handleLink = async () => {
     setErr(null);
+    setMinted(null);
     const amt = linkAmount ? Number(linkAmount) : undefined;
     if (amt !== undefined && (!Number.isFinite(amt) || amt <= 0)) {
       setErr("Enter a valid amount, or leave blank for the full balance.");
@@ -2590,11 +2618,14 @@ function PayLinkModal({
       });
       // Copy the order's pay page, not the raw checkout: it expires if the
       // order changes (the customer then sees the updated balance).
-      await navigator.clipboard
-        .writeText(res.share_url || res.checkout_url)
-        .catch(() => {});
-      notify("Pay link copied", "The payment link is on your clipboard.");
-      onClose();
+      const link = res.share_url || res.checkout_url;
+      if (await copyText(link, "Pay link")) {
+        onClose();
+        return;
+      }
+      // Clipboard refused (the tap expired while the link was minted) —
+      // show the link with its own Copy button instead of claiming success.
+      setMinted(link);
     } catch (e) {
       const msg =
         e instanceof Error ? e.message : "Couldn't generate the link.";
@@ -2634,6 +2665,50 @@ function PayLinkModal({
             />
           </Field>
           {err && <p className="text-[12px] text-danger">{err}</p>}
+          {minted && (
+            <div className="space-y-2 rounded-[12px] border border-line p-3">
+              <div className="text-[12px] text-text-muted">
+                Pay link ready — tap Copy, then paste it to the customer.
+              </div>
+              <TextInput
+                readOnly
+                value={minted}
+                onFocus={(e) => e.currentTarget.select()}
+                aria-label="Pay link"
+              />
+              <Button
+                variant="primary"
+                icon={<Copy className="w-4 h-4" />}
+                onClick={async () => {
+                  if (await copyText(minted, "Pay link")) onClose();
+                  else window.prompt("Copy the pay link:", minted);
+                }}
+              >
+                Copy pay link
+              </Button>
+            </div>
+          )}
+          {/* No gateway would mint a link: hand staff the one link that
+              always works — the invoice — rather than leaving them to share
+              a PDF they opened (whose address only works on their phone). */}
+          {err && invoiceLink && (
+            <div className="space-y-2 rounded-[12px] border border-line p-3">
+              <div className="text-[12px] text-text-muted">
+                Send the customer their invoice link instead. It opens on any
+                phone, no sign-in, and shows what they owe.
+              </div>
+              <Button
+                variant="secondary"
+                icon={<FileText className="w-4 h-4" />}
+                onClick={async () => {
+                  if (!(await copyText(invoiceLink, "Invoice link")))
+                    window.prompt("Copy the invoice link:", invoiceLink);
+                }}
+              >
+                Copy invoice link
+              </Button>
+            </div>
+          )}
           <Button
             onClick={handleLink}
             disabled={createLink.isPending}

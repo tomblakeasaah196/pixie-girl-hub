@@ -179,7 +179,9 @@ async function generateAndSend({ user, request_id, stylist_id }) {
         activate your verified partner badge — the badge issues automatically
         the moment you sign.</p>`,
       ctaLabel: "Review & sign",
-      ctaPath: `/contract/sign?token=${signer.signing_token}`,
+      // The portal signs at /dashboard/contract (there was never a
+      // /contract/sign page — the old link 404'd).
+      ctaPath: "/dashboard/contract",
     });
 
   await audit({

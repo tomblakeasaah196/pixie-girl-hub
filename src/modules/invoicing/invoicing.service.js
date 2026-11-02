@@ -1803,6 +1803,38 @@ async function publicInvoicePdf({ id }) {
   };
 }
 
+const ANY_UUID_RE =
+  /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+/**
+ * "What is this bare /<uuid> link?" — the SPA's stray-link page asks before
+ * it shows anything (GET /api/public/documents/resolve/:id).
+ *
+ * A bare `https://hub…/<uuid>` reaches a customer two ways:
+ *   - an invoice/receipt id pasted onto the hub root (legit — send them to
+ *     the canonical document), or
+ *   - the tail of a `blob:https://hub…/<uuid>` address copied out of a
+ *     staff phone's PDF viewer. That uuid is minted by the staff member's
+ *     browser and means nothing anywhere else — there is no document to
+ *     find, and the honest answer is "ask them to resend it", never the
+ *     staff sign-in page.
+ *
+ * Returns { kind: "invoice" | "receipt", url } or { kind: null }. Never
+ * stamps a view (the document route does that when the customer actually
+ * opens it) and discloses nothing the document routes don't already: an
+ * unknown or malformed id is simply { kind: null }. Malformed ids never
+ * reach the database (a non-uuid would be a pg cast error).
+ */
+async function resolvePublicLink({ id }) {
+  const safe = String(id || "");
+  if (!ANY_UUID_RE.test(safe)) return { kind: null };
+  if (await repo.findInvoiceByIdAnyBrand(safe))
+    return { kind: "invoice", url: `/api/public/documents/invoice/${safe}` };
+  if (await repo.findReceiptByIdAnyBrand(safe))
+    return { kind: "receipt", url: `/api/public/documents/receipt/${safe}` };
+  return { kind: null };
+}
+
 /**
  * The archived PDF document row for an invoice, rendering + archiving it on
  * first use. ONE resolver, used by the public document route and by the
@@ -2028,6 +2060,7 @@ module.exports = {
   ensureInvoiceDocument,
   publicInvoicePdf,
   publicReceiptPdf,
+  resolvePublicLink,
   getDelivery,
   getPublicView,
   getDocumentSettings,

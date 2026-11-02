@@ -6,6 +6,7 @@ import { Button } from "@/components/ui/primitives";
 import { useActiveBusiness } from "@/stores/business";
 import { onboardingApi } from "@/lib/smartcomm-api";
 import { toastReport } from "@/lib/error-report";
+import { saveBlob } from "@/lib/save-file";
 
 interface Props {
   onClose: () => void;
@@ -76,12 +77,7 @@ export function OnlineQR({ onClose }: Props) {
     if (!svg) return;
     const data = new XMLSerializer().serializeToString(svg);
     const blob = new Blob([data], { type: "image/svg+xml" });
-    const href = URL.createObjectURL(blob);
-    const a = document.createElement("a");
-    a.href = href;
-    a.download = `online-qr-${business.key}.svg`;
-    a.click();
-    URL.revokeObjectURL(href);
+    void saveBlob(blob, `online-qr-${business.key}.svg`);
   };
 
   return (

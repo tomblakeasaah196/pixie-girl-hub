@@ -7,6 +7,8 @@ import { BootSplash } from "@/components/auth/BootSplash";
 import { canUseBusiness } from "@/hooks/useBusinessLink";
 import { brandOf, searchWithoutBrand } from "@/lib/brand-link";
 import { rememberReturnTo } from "@/lib/return-to";
+import { StrayLinkPage } from "@/pages/StrayLinkPage";
+import { bareUuidPath } from "@/lib/stray-link";
 
 /**
  * Layout guard for the authenticated shell. On first paint the session is
@@ -70,6 +72,12 @@ export function RequireAuth() {
     );
   }
   if (status === "anon") {
+    // A bare /<uuid> is never a staff page. It's a customer holding either a
+    // document id or a copied `blob:` viewer address (see StrayLinkPage).
+    // Either way the sign-in page is the wrong answer: it read as "the app
+    // is telling people to login to make payment".
+    const strayId = bareUuidPath(location.pathname);
+    if (strayId) return <StrayLinkPage id={strayId} />;
     const from = `${location.pathname}${location.search}${location.hash}`;
     rememberReturnTo(from);
     return <Navigate to="/login" replace state={{ from }} />;

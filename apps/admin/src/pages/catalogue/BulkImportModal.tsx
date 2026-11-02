@@ -21,6 +21,7 @@ import {
   type BulkImportResult,
   type ImportStatus,
 } from "@/lib/catalogue";
+import { saveBlob } from "@/lib/save-file";
 
 /**
  * Bulk import base products from an Excel/CSV sheet (canon §5 — glass overlay,
@@ -180,14 +181,7 @@ function downloadTemplate() {
     "Body Wave,Natural,Transparent Lace,20,180%,Medium,1B Natural Black,Human,,Wigs,250,,",
   ].join("\r\n");
   const blob = new Blob(["﻿" + csv], { type: "text/csv;charset=utf-8;" });
-  const url = URL.createObjectURL(blob);
-  const a = document.createElement("a");
-  a.href = url;
-  a.download = "product-import-template.csv";
-  document.body.appendChild(a);
-  a.click();
-  a.remove();
-  URL.revokeObjectURL(url);
+  void saveBlob(blob, "product-import-template.csv");
 }
 
 export function BulkImportModal({

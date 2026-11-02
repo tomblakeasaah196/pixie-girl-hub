@@ -265,7 +265,10 @@ async function openCheckout({
     .join("");
   const callback_url = return_url_base
     ? `${return_url_base.replace(/\/$/, "")}?ref=${encodeURIComponent(reference)}${callbackParams}`
-    : `${config.APP_URL.replace(/\/$/, "")}/pay/callback?ref=${reference}`;
+    : // Last resort only (no pay page could be built). The hub SPA serves a
+      // public "thanks" page here (PaymentReturnPage) so a buyer is never
+      // shown the staff sign-in after paying.
+      `${config.APP_URL.replace(/\/$/, "")}/pay/callback?ref=${reference}`;
 
   if (provider === "paystack") {
     const data = await paystack.initializeTransaction({
@@ -396,6 +399,29 @@ async function shareUrlFor({ brand, order, charge_amount, partial }) {
       "pay link: share URL not built — staff get the gateway checkout",
     );
     return null;
+  }
+}
+
+/**
+ * The order's pay page as an absolute gateway return URL, or undefined when
+ * one can't be built (no public base configured; never a relative path, which
+ * a gateway can't redirect to). Best-effort: a failure here must never stop
+ * the link being minted.
+ */
+async function orderPayPageReturn({ brand, order }) {
+  try {
+    const token = await salesRepo.ensurePublicTrackingToken({
+      brand,
+      id: order.order_id,
+    });
+    const url = await brandUrls.payLinkUrl(brand, token);
+    return /^https?:\/\//i.test(url || "") ? url : undefined;
+  } catch (err) {
+    logger.warn(
+      { err: err.message, order_id: order.order_id },
+      "pay link: no pay-page return URL — gateway falls back to /pay/callback",
+    );
+    return undefined;
   }
 }
 
@@ -547,6 +573,14 @@ async function createPaymentLink({
     });
   }
 
+  // Where the gateway sends the buyer after paying. Staff-minted links (the
+  // order's Pay Link, Quick Sale's in-store QR) pass none, which used to mean
+  // `${APP_URL}/pay/callback`: a path no app serves, so a customer who had
+  // just paid landed on the STAFF SIGN-IN page. Default to the order's own
+  // pay page instead (it re-reads the order and shows the new balance).
+  const returnBase =
+    return_url_base || (await orderPayPageReturn({ brand, order }));
+
   const attempts = [];
   for (const link of chain) {
     try {
@@ -562,7 +596,7 @@ async function createPaymentLink({
         currency: settleCurrency,
         charge_amount: chargeAmount,
         email,
-        return_url_base,
+        return_url_base: returnBase,
       });
       // currency + charge_amount: exactly what the checkout charges (e.g.
       // USD "249.99"), so staff screens can show "Charged: $249.99".

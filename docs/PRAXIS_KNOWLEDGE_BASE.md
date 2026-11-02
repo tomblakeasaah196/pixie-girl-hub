@@ -462,7 +462,26 @@ Care & Accessories is on or orders are waiting) · **POS Reconciliation** ·
   opens on the live balance (in dollars for a dollar order) with your part
   amount filled in. Quick Sale's **Copy** / **Share** and the delivery-fee
   top-up link work the same way (the in-store QR is still a direct checkout,
-  paid on the spot).
+  paid on the spot — after paying, the customer lands back on the order's pay
+  page showing the new balance).
+  If the phone won't let the Hub copy automatically, the link stays on screen
+  with a **Copy pay link** button — tap it before pasting. If the pay link
+  can't be generated at all ("All configured gateways failed…"), use **Copy
+  invoice link** in the same window: the invoice opens on any phone without
+  signing in and shows what's owed.
+- *Send a customer their invoice?* Open the invoice (Invoicing, or **View
+  Invoice** on the order) → **Copy customer link** (paste into WhatsApp /
+  Instagram / email) or **Share** (sends the PDF file itself). On an iPhone,
+  **Download PDF** opens the phone's share menu — Save to Files, Print, or
+  send the file straight into a chat. **Never copy the address of a PDF you
+  have open on your phone** (it starts with `blob:`): that address only works
+  on your phone, and a customer who taps it sees an error page.
+- *A customer says the link I sent "asks them to log in".* You sent a staff
+  page's address or a copied `blob:` file address — neither is a customer
+  link. Resend using **Copy customer link** / **Share** on the invoice, or
+  **Pay Link** on the order. (The Hub now tells the customer the link only
+  worked on the sender's phone and to ask for a fresh one, rather than showing
+  the sign-in.)
 - *The order changed after I sent a pay link — will they pay the old amount?*
   No. A pay link expires when what the order costs changes (Change Order, a new
   delivery fee, a discount, a currency re-lock). Opened afterwards, it tells the
@@ -2126,6 +2145,8 @@ candidates). They don't need a Hub account:
 | Order checkout | `/o/<slug>` | A customer pays for an order a staffer built. |
 | Order pay-link | `/pay/<token>` | A customer pays (or part-pays) the balance on an existing order. |
 | Quotation pay-link | `/quote/<token>` | A customer pays a quotation — paying it turns the quote into a sales order automatically. |
+| Invoice / receipt | `/api/public/documents/invoice/<id>` · `/api/public/documents/receipt/<id>` (short: `/i/<id>`, `/r/<id>`) | The customer opens their branded invoice or receipt PDF — what **Copy customer link** / **Share** on an invoice hand out. |
+| After paying | `/pay/callback`, `/checkout/thank-you` | Where a payment checkout returns the customer when it lands on the Hub: a "thank you, confirmation is on its way" page, never the sign-in. |
 | Walk-in registration | `/walkin/<brand>` | The counter QR — a walk-in customer registers. |
 | Online welcome / onboarding | `/welcome/<business>/<token>` | New customer intake via a QR/token link. |
 | Document e-signature | `/sign/<token>` | Anyone signing a document emailed to them. |

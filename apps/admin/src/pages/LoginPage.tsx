@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useState } from "react";
-import { useNavigate } from "react-router-dom";
+import { useLocation, useNavigate } from "react-router-dom";
 import { useQuery } from "@tanstack/react-query";
-import { ArrowRight, ExternalLink, Moon, Quote, Sun } from "lucide-react";
+import { ArrowRight, ExternalLink, Info, Moon, Quote, Sun } from "lucide-react";
 import { useBranding, useLoginConfig, readableAccent } from "@/lib/branding";
 import { getGeoWelcome } from "@/lib/auth-api";
 import { loginIcon } from "@/lib/login-icons";
@@ -24,7 +24,15 @@ import { postSignInTarget } from "@/lib/return-to";
  */
 export function LoginPage() {
   const navigate = useNavigate();
+  const location = useLocation();
   const branding = useBranding();
+  // Arrived here from a link into the app (RequireAuth passes it as `from`).
+  // Usually staff whose session lapsed — but it's also exactly what a
+  // customer sees when staff paste them an internal page's address. They
+  // must not read this page as "log in to pay".
+  const cameFromLink = Boolean(
+    (location.state as { from?: string } | null)?.from,
+  );
   const cfg = useLoginConfig();
   const theme = useUiStore((s) => s.theme);
   const toggleTheme = useUiStore((s) => s.toggleTheme);
@@ -166,6 +174,22 @@ export function LoginPage() {
 
       {/* Hero. */}
       <main className="relative z-10 max-w-[980px] mx-auto px-5 sm:px-8 pt-6 pb-16 text-center">
+        {cameFromLink && (
+          <div
+            role="note"
+            className="animate-rise-in mx-auto mb-7 max-w-[520px] flex items-start gap-2.5 rounded-2xl glass px-4 py-3 text-left"
+          >
+            <Info className="w-4 h-4 mt-0.5 shrink-0 text-accent-glow" />
+            <p className="text-[12.5px] leading-relaxed text-text-muted">
+              <span className="text-text-primary font-medium">
+                Sent this link to view an invoice or make a payment?
+              </span>{" "}
+              This sign-in is for staff only. You don&apos;t need an account.
+              Please ask whoever sent the link for your customer invoice or
+              payment link. It opens on any phone without signing in.
+            </p>
+          </div>
+        )}
         {t.geo_welcome !== false && geoMsg && (
           <div className="animate-rise-in inline-flex items-center gap-2 px-4 py-1.5 rounded-full glass text-[12px] text-text-muted mb-7">
             <span className="w-1.5 h-1.5 rounded-full bg-accent animate-pulse" />

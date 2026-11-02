@@ -16,6 +16,7 @@ jest.mock("../../../src/modules/invoicing/invoicing.service", () => ({
   publicReceiptPdf: jest.fn(),
   getPublicView: jest.fn(),
   getReceiptPublicView: jest.fn(),
+  resolvePublicLink: jest.fn(),
 }));
 jest.mock("../../../src/config/logger", () => ({
   logger: { info: jest.fn(), warn: jest.fn(), error: jest.fn() },
@@ -161,5 +162,23 @@ describe("customer receipt document link", () => {
 
     expect(res.status).toBe(404);
     expect(res.body.error.code).toBe("NOT_FOUND");
+  });
+});
+
+describe("bare-link resolver", () => {
+  test("GET /api/public/documents/resolve/:id answers JSON, uncached", async () => {
+    service.resolvePublicLink.mockResolvedValue({ kind: null });
+
+    const res = await request(buildApp()).get(
+      "/api/public/documents/resolve/1ac99cd1-393a-424b-9da9-8942a44d327f",
+    );
+
+    expect(res.status).toBe(200);
+    expect(res.headers["content-type"]).toContain("application/json");
+    expect(res.headers["cache-control"]).toBe("private, no-store");
+    expect(res.body).toEqual({ data: { kind: null } });
+    expect(service.resolvePublicLink).toHaveBeenCalledWith({
+      id: "1ac99cd1-393a-424b-9da9-8942a44d327f",
+    });
   });
 });

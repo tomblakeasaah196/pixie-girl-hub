@@ -637,6 +637,27 @@ export const createPayLinkCheckout = (
   ctx?: ApiContext,
 ) => api.post<PayLinkCheckout>(`/api/public/pay/${token}`, body, ctx);
 
+/** GET /api/public/quote/:token — a quotation's pay page (see quote.$token). */
+export interface QuotePayPreview {
+  brand: string;
+  quotation_number: string;
+  status: string;
+  /** Set once paid: the quote has become this order. */
+  converted_sales_order_id: string | null;
+  display_currency: string;
+  display_fx_rate: number | null;
+  total_ngn: string;
+  valid_until: string | null;
+  payment_terms: string | null;
+  /** Server-decided: not expired, not converted, in a payable status. */
+  payable: boolean;
+}
+export const previewQuotePay = (token: string, ctx?: ApiContext) =>
+  api.get<QuotePayPreview>(`/api/public/quote/${token}`, ctx);
+/** POST /api/public/quote/:token — always the full quote, in its own currency. */
+export const createQuotePayCheckout = (token: string, ctx?: ApiContext) =>
+  api.post<PayLinkCheckout>(`/api/public/quote/${token}`, {}, ctx);
+
 // --- Helpers ---
 export function unwrap<T>(r: T | { data: T }): T {
   return r && typeof r === "object" && "data" in (r as object)

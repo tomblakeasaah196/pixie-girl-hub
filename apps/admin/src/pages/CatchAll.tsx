@@ -1,25 +1,25 @@
-import { Navigate, useLocation } from "react-router-dom";
+import { useLocation } from "react-router-dom";
 import { ModulePlaceholder } from "./ModulePlaceholder";
-
-const UUID_RE =
-  /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+import { StrayLinkPage } from "./StrayLinkPage";
+import { bareUuidPath } from "@/lib/stray-link";
 
 /**
  * SPA catch-all (replaces the bare ModulePlaceholder at `path: "*"`).
  *
- * A BARE UUID as the whole path — e.g. `/50d9a628-…`, what you get when a
- * customer-facing document link is opened on the hub origin, or an invoice
- * id is pasted straight into the address bar — is almost always someone
- * looking for that invoice. Route them to its drawer (Invoicing reads
- * `?invoice=<id>`) instead of the generic "The <uuid> module renders here"
- * dead end. Every other unmatched path is still an unbuilt module, so it
- * keeps the scaffold.
+ * A BARE UUID as the whole path (e.g. `/50d9a628-…`) is one of two things:
+ * an invoice/receipt id pasted onto the hub (StrayLinkPage looks it up and
+ * opens the invoice drawer), or the tail of a `blob:` address copied out of
+ * a phone's PDF viewer, which can't be looked up anywhere. StrayLinkPage
+ * tells staff which one it was and the right way to send a customer a
+ * document. It used to assume "invoice" and open an empty drawer. Every
+ * other unmatched path is still an unbuilt module, so it keeps the scaffold.
+ *
+ * Signed-out visitors never reach here: RequireAuth answers a bare uuid with
+ * the customer version of StrayLinkPage instead of the sign-in page.
  */
 export function CatchAll() {
   const { pathname } = useLocation();
-  const seg = pathname.replace(/^\/+|\/+$/g, "");
-  if (UUID_RE.test(seg)) {
-    return <Navigate to={`/invoicing?invoice=${seg}`} replace />;
-  }
+  const id = bareUuidPath(pathname);
+  if (id) return <StrayLinkPage id={id} staff />;
   return <ModulePlaceholder />;
 }

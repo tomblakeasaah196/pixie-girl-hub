@@ -16,6 +16,7 @@
  */
 
 import { isRecentlyActive, setIdleLimitSeconds } from "@/lib/activity";
+import { saveBlob } from "@/lib/save-file";
 
 const API_BASE =
   (import.meta.env.VITE_API_URL as string | undefined) ?? "/api/v1";
@@ -432,14 +433,7 @@ async function download(path: string, fallbackName = "download"): Promise<void> 
   } catch {
     throw networkError();
   }
-  const url = URL.createObjectURL(blob);
-  const a = document.createElement("a");
-  a.href = url;
-  a.download = filename;
-  document.body.appendChild(a);
-  a.click();
-  a.remove();
-  URL.revokeObjectURL(url);
+  await saveBlob(blob, filename);
 }
 
 /**
@@ -469,14 +463,7 @@ async function downloadPublic(path: string, fallbackName = "download"): Promise<
   } catch {
     throw networkError();
   }
-  const objectUrl = URL.createObjectURL(blob);
-  const a = document.createElement("a");
-  a.href = objectUrl;
-  a.download = filename;
-  document.body.appendChild(a);
-  a.click();
-  a.remove();
-  URL.revokeObjectURL(objectUrl);
+  await saveBlob(blob, filename);
 }
 
 /**
@@ -525,8 +512,9 @@ async function getBlob(
 
 /**
  * Save a file the backend has already generated and stored (e.g. an invoice or
- * receipt PDF served from /media). Fetches the bytes same-origin and saves them
- * via an <a download>, which reliably triggers a download.
+ * receipt PDF served from /media). Fetches the bytes same-origin and hands
+ * them to lib/save-file (a download on desktop/Android, the share sheet on
+ * iPhone).
  *
  * Why not window.open(): a window.open() called *after* an `await` is no longer
  * tied to the user's click, so HTTPS popup blockers silently eat it — which is
@@ -538,23 +526,21 @@ export async function saveFileFromUrl(
   url: string,
   filename: string,
 ): Promise<void> {
+  let blob: Blob;
   try {
     const res = await fetch(url, { credentials: "include" });
     if (!res.ok) throw new ApiError(res.status, null, `HTTP ${res.status}`);
-    const blob = await res.blob();
-    const objectUrl = URL.createObjectURL(blob);
-    const a = document.createElement("a");
-    a.href = objectUrl;
-    a.download = filename;
-    document.body.appendChild(a);
-    a.click();
-    a.remove();
-    URL.revokeObjectURL(objectUrl);
+    blob = await res.blob();
   } catch {
     // Couldn't fetch the bytes (cross-origin CDN, transient network) — best
-    // effort: open the file directly so the user still gets it.
+    // effort: open the file directly so the user still gets it. This is the
+    // file's REAL https address, so even if it's copied it still opens.
     window.open(url, "_blank", "noopener");
+    return;
   }
+  // On iPhone this is the share sheet with the PDF itself — never a viewer
+  // sitting at a blob: URL that staff can copy to a customer (lib/save-file).
+  await saveBlob(blob, filename);
 }
 
 export const api = {

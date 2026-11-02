@@ -4,6 +4,7 @@ import { Download, Copy, Store, Info } from "lucide-react";
 import { Modal } from "@/components/ui/Modal";
 import { Button } from "@/components/ui/primitives";
 import { useActiveBusiness } from "@/stores/business";
+import { saveBlob } from "@/lib/save-file";
 
 interface Props {
   onClose: () => void;
@@ -35,12 +36,7 @@ export function WalkInQR({ onClose }: Props) {
     if (!svg) return;
     const svgData = new XMLSerializer().serializeToString(svg);
     const blob = new Blob([svgData], { type: "image/svg+xml" });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement("a");
-    a.href = url;
-    a.download = `walkin-qr-${business.key}.svg`;
-    a.click();
-    URL.revokeObjectURL(url);
+    void saveBlob(blob, `walkin-qr-${business.key}.svg`);
   };
 
   return (

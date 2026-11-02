@@ -112,6 +112,16 @@ const viewPublicReceiptPdf = async (req, res) => {
   res.send(buffer);
 };
 
+/**
+ * Public: classify a bare hub /<uuid> link (GET /api/public/documents/resolve/:id)
+ * so the SPA can send a customer to their document — or explain a dead
+ * blob-viewer link — instead of showing the staff sign-in page.
+ */
+const resolvePublicLink = async (req, res) => {
+  res.set("Cache-Control", "private, no-store");
+  res.json({ data: await service.resolvePublicLink({ id: req.params.id }) });
+};
+
 // Credit notes
 async function listCreditNotes(req, res) {
   const { page, page_size } = parsePagination(req.query);
@@ -220,6 +230,7 @@ module.exports = {
   getReceiptDelivery,
   viewPublicReceipt,
   viewPublicReceiptPdf,
+  resolvePublicLink,
   listReminders,
   cancelReminder,
 };

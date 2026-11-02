@@ -315,6 +315,11 @@ const VerifyDocumentPage = lazyWithRetry(() =>
 );
 // Customer document link (/i|/r/<uuid>) that reached the SPA rather than the
 // backend proxy — bounces to the always-proxied /api/public document URL.
+const PaymentReturnPage = lazyWithRetry(() =>
+  import("@/pages/PaymentReturnPage").then((m) => ({
+    default: m.PaymentReturnPage,
+  })),
+);
 const DocumentLinkRedirect = lazyWithRetry(() =>
   import("@/pages/DocumentLinkRedirect").then((m) => ({
     default: m.DocumentLinkRedirect,
@@ -553,6 +558,25 @@ export const router = createBrowserRouter(
     {
       path: "/r/:id",
       element: <DocumentLinkRedirect kind="receipt" />,
+    },
+    // Where a payment gateway / the public order form returns a buyer when
+    // it lands on the hub instead of the shop. Neither path existed, so a
+    // customer who had just paid saw the staff sign-in. Public by design.
+    {
+      path: "/pay/callback",
+      element: (
+        <Suspense fallback={<RouteFallback />}>
+          <PaymentReturnPage />
+        </Suspense>
+      ),
+    },
+    {
+      path: "/checkout/thank-you",
+      element: (
+        <Suspense fallback={<RouteFallback />}>
+          <PaymentReturnPage />
+        </Suspense>
+      ),
     },
     {
       element: <RequireAuth />,

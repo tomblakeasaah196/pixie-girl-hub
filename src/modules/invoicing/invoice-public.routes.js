@@ -8,6 +8,9 @@
  *     GET /api/public/documents/invoice/:id → the invoice PDF (inline; phone
  *                                             browsers open their PDF viewer)
  *     GET /api/public/documents/receipt/:id → the receipt PDF
+ *     GET /api/public/documents/resolve/:id → { kind, url } — lets the SPA
+ *                                             route a bare hub /<uuid> link
+ *                                             (see service.resolvePublicLink)
  *
  *   The `/api/` prefix is deliberate and load-bearing: every deployment in
  *   this repo proxies `/api/*` (and `/media/*`) to this Node app, while the
@@ -36,6 +39,8 @@ const controller = require("./invoicing.controller");
 const documentRouter = express.Router();
 documentRouter.get("/invoice/:id", controller.viewPublicInvoicePdf);
 documentRouter.get("/receipt/:id", controller.viewPublicReceiptPdf);
+// "What is this bare /<uuid>?" — JSON for the SPA's stray-link page.
+documentRouter.get("/resolve/:id", controller.resolvePublicLink);
 
 // ── Short root aliases (Node-served hosts; see note above) ──
 const shortDocumentRouter = express.Router();

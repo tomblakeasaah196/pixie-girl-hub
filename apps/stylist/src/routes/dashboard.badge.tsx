@@ -2,6 +2,7 @@ import { createFileRoute, Link } from "@tanstack/react-router";
 import { useQuery } from "@tanstack/react-query";
 import { BadgeCheck, Download, ExternalLink } from "lucide-react";
 import { portalApi, getStylistToken, type ApiError } from "@/lib/api";
+import { saveBlob } from "@/lib/save-file";
 
 /** The verifiable badge (§6.26 Q11): QR, live verify link, printable card. */
 export const Route = createFileRoute("/dashboard/badge")({
@@ -13,15 +14,9 @@ async function downloadCard() {
     headers: { Authorization: `Bearer ${getStylistToken()}` },
   });
   if (!res.ok) throw new Error("Download failed");
-  const blob = await res.blob();
-  const url = URL.createObjectURL(blob);
-  const a = document.createElement("a");
-  a.href = url;
-  a.download = "pixie-partner-badge.pdf";
-  document.body.appendChild(a);
-  a.click();
-  a.remove();
-  URL.revokeObjectURL(url);
+  // Share sheet on iPhone, download elsewhere — never a blob: viewer
+  // address a stylist could forward to a client (lib/save-file).
+  await saveBlob(await res.blob(), "pixie-partner-badge.pdf");
 }
 
 function Badge() {

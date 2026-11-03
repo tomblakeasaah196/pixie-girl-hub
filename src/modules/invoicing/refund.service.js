@@ -31,9 +31,11 @@
  * the full price; the sale was reversed, not unpaid.
  *
  * "Also cancel this order" runs the shared cancellation (sales.service
- * cancelOrderInTx) in the same transaction: reservations released, status
- * cancelled, and — for an order that was never fully paid — whatever deposit
- * is left after the refund is kept as a cancellation fee (Other Income).
+ * cancelOrderInTx) in the same transaction: reservations released, EVERY unit
+ * the order took put back on the shelf (owner directive: always — the stock
+ * must stay faithful), status cancelled, and — for an order that was never
+ * fully paid — whatever deposit is left after the refund is kept as a
+ * cancellation fee (Other Income).
  */
 
 "use strict";
@@ -605,6 +607,9 @@ async function recordRefund({ brand, user, request_id, input }) {
         // An unpaid order's leftover deposit is the cancellation fee kept.
         // A recognised sale's money is already revenue, not a deposit.
         forfeitDeposits: !recognised,
+        // Every unit the order took goes back on the shelf; on a recognised
+        // sale the return also reverses its COGS (same test as `recognised`).
+        cogsBooked: recognised,
       });
     } else if (order && recognised && plan.sale.gt(0)) {
       // The whole sale given back (goods returned, nothing kept) → refunded.

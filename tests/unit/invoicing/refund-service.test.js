@@ -186,8 +186,9 @@ test("refund + cancel on a paid order: excess from deposits, rest is a sales ret
   expect(row.from_deposits_ngn).toBe("5000.00");
   expect(row.from_sale_ngn).toBe("100000.00");
   expect(row.reason_category).toBe("order_cancelled");
+  // Paid order: its stock goes back AND its COGS is reversed.
   expect(salesService.cancelOrderInTx).toHaveBeenCalledWith(
-    expect.objectContaining({ forfeitDeposits: false }),
+    expect.objectContaining({ forfeitDeposits: false, cogsBooked: true }),
   );
   expect(invoicingRepo.setStatus).toHaveBeenCalledWith(
     expect.objectContaining({ id: "inv-1", status: "refunded" }),
@@ -206,8 +207,9 @@ test("refund + cancel on a part-paid order: deposit returned, the rest is kept a
 
   const row = repo.insertRefund.mock.calls[0][0].row;
   expect(row.from_deposits_ngn).toBe("30000.00");
+  // Part-paid: stock goes back, but its cost was never booked.
   expect(salesService.cancelOrderInTx).toHaveBeenCalledWith(
-    expect.objectContaining({ forfeitDeposits: true }),
+    expect.objectContaining({ forfeitDeposits: true, cogsBooked: false }),
   );
 });
 

@@ -139,6 +139,14 @@ CREATE TABLE ${S}.credit_note_lines (
   display_order smallint NOT NULL DEFAULT 0
 );
 `;
+const STOCK_DDL = (S) => `
+CREATE TABLE ${S}.stock_movements (
+  movement_id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+  variant_id uuid, location_id uuid NOT NULL,
+  movement_type text NOT NULL, quantity integer NOT NULL CHECK (quantity <> 0),
+  reference_type text, reference_id uuid, unit_cost_ngn numeric(14,2)
+);
+`;
 const TRIGGER_DDL = (S) => `
 CREATE TRIGGER trg_${S}_sales_order_payment_recompute
   AFTER INSERT OR UPDATE OR DELETE ON ${S}.sales_order_payments
@@ -154,7 +162,7 @@ const ids = {};
 before(async () => {
   db = new PGlite();
   await db.exec(SHARED_DDL);
-  for (const S of BRANDS) await db.exec(BRAND_DDL(S) + LINES_DDL(S));
+  for (const S of BRANDS) await db.exec(BRAND_DDL(S) + LINES_DDL(S) + STOCK_DDL(S));
   await db.exec(mig("000393_business_partial_paid_unlocks_production.sql"));
   for (const S of BRANDS) await db.exec(TRIGGER_DDL(S));
   await db.exec(mig("000397_business_refunds.sql"));
@@ -163,6 +171,8 @@ before(async () => {
 
   const dbmod = require("../../src/config/database");
   dbmod.query = (sql, params) => db.query(sql, params);
+  dbmod.ex = (client) =>
+    client ? client.query.bind(client) : (sql, params) => db.query(sql, params);
   refundRepo = require("../../src/modules/invoicing/refund.repo");
   invoicingRepo = require("../../src/modules/invoicing/invoicing.repo");
 
@@ -372,4 +382,35 @@ test("refundable filter: only paid / part-paid invoices, never drafts or ones aw
     ["FLH-INV-0159"],
   );
   assert.equal(r.meta.total, 1);
+});
+
+test("netSoldByOrder: what a cancelled order must give back, straight from the ledger", async () => {
+  const stockRepo = require("../../src/modules/stock/stock.repo");
+  const V1 = "11111111-1111-4111-8111-111111111111";
+  const V2 = "22222222-2222-4222-8222-222222222222";
+  const V3 = "33333333-3333-4333-8333-333333333333";
+  const L1 = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
+  const L2 = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb";
+  const OTHER = "cccccccc-cccc-4ccc-8ccc-cccccccccccc";
+  await q(
+    `INSERT INTO ${B}.stock_movements (variant_id, location_id, movement_type, quantity, reference_type, reference_id, unit_cost_ngn) VALUES
+       ($1, $4, 'sale',    -2, 'sales_order', $6, 50000),   -- two wigs drawn
+       ($1, $4, 'sale',    -1, 'sales_order', $6, 56000),   -- a third, dearer
+       ($1, $4, 'return',   1, 'sales_order', $6, 50000),   -- one already returned (Change Order)
+       ($2, $5, 'sale',    -1, 'sales_order', $6, NULL),    -- sibling at another location, uncosted
+       ($3, $4, 'sale',    -1, 'sales_order', $6, 9000),    -- fully returned already →
+       ($3, $4, 'return',   1, 'sales_order', $6, 9000),    --   nothing left to give
+       ($1, $4, 'reserve',  1, 'sales_order', $6, NULL),    -- holds are not sales
+       ($1, $4, 'sale',    -5, 'sales_order', $7, 50000)    -- another order's sale`,
+    [V1, V2, V3, L1, L2, ids.order, OTHER],
+  );
+  const rows = await stockRepo.netSoldByOrder({ brand: B, reference_id: ids.order });
+  assert.deepEqual(
+    rows.map((r) => [r.variant_id, r.location_id, r.sold, r.unit_cost_ngn]),
+    [
+      // 3 drawn − 1 returned = 2, at the sale-weighted cost (2×50k + 56k)/3
+      [V1, L1, 2, "52000.00"],
+      [V2, L2, 1, null],
+    ],
+  );
 });

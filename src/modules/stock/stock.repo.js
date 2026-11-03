@@ -278,6 +278,39 @@ async function netSoldForOrder({
   return sold > 0 ? sold : 0;
 }
 
+/**
+ * Everything a sales order still has OFF the shelf, straight from the movement
+ * ledger: per variant × location, the units its 'sale' movements took less any
+ * 'return' already booked against it, with the average cost those sales went
+ * out at. Ledger-driven on purpose — a rewig substitution draws a sibling
+ * variant and a pre-order is drawn later by the allocator, so the order's
+ * lines are not a faithful list of what physically left. Rows with nothing
+ * left to give back are omitted.
+ */
+async function netSoldByOrder({ client, brand, reference_id }) {
+  const { rows } = await ex(client)(
+    `SELECT variant_id, location_id,
+            SUM(CASE WHEN movement_type = 'sale'   THEN ABS(quantity)
+                     WHEN movement_type = 'return' THEN -ABS(quantity)
+                     ELSE 0 END)::int AS sold,
+            CASE WHEN SUM(ABS(quantity)) FILTER (WHERE movement_type = 'sale' AND unit_cost_ngn IS NOT NULL) > 0
+                 THEN (SUM(ABS(quantity) * unit_cost_ngn) FILTER (WHERE movement_type = 'sale' AND unit_cost_ngn IS NOT NULL)
+                       / SUM(ABS(quantity)) FILTER (WHERE movement_type = 'sale' AND unit_cost_ngn IS NOT NULL))::numeric(14,2)
+                 ELSE NULL END AS unit_cost_ngn
+       FROM ${t(brand, "stock_movements")}
+      WHERE reference_type = 'sales_order' AND reference_id = $1
+        AND movement_type IN ('sale','return')
+        AND variant_id IS NOT NULL
+      GROUP BY variant_id, location_id
+     HAVING SUM(CASE WHEN movement_type = 'sale'   THEN ABS(quantity)
+                     WHEN movement_type = 'return' THEN -ABS(quantity)
+                     ELSE 0 END) > 0
+      ORDER BY variant_id, location_id`,
+    [reference_id],
+  );
+  return rows.map((r) => ({ ...r, sold: Number(r.sold) }));
+}
+
 // Movements (the only way to change on_hand)
 /**
  * Movement numbers go through the guarded helper, never the raw SQL function.
@@ -1649,6 +1682,7 @@ module.exports = {
   levelFor,
   outstandingReservationForOrder,
   netSoldForOrder,
+  netSoldByOrder,
   nextMovementNumber,
   nextDocNumber,
   defaultVariantForProduct,

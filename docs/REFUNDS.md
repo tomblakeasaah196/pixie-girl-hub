@@ -52,12 +52,38 @@ goes to `partially_refunded` / `refunded`, and a fully given-back order to
 ## Cancelling with the refund
 
 Runs `sales.service.cancelOrderInTx` in the same transaction (reservations
-released, status `cancelled`, reason stamped, `order.cancelled` emitted). On an
-unrecognised order whatever deposit is left after the refund is forfeited to
-Other Income — the kept cancellation fee. A pending cancellation request is
-marked `superseded`. The invoice is closed as `refunded` and its reminders
-cancelled. Stock that was already drawn as a sale is **not** returned
-automatically — use Stock → Adjustments if the goods come back.
+released, stock returned — below — status `cancelled`, reason stamped,
+`order.cancelled` emitted). On an unrecognised order whatever deposit is left
+after the refund is forfeited to Other Income — the kept cancellation fee. A
+pending cancellation request is marked `superseded`. The invoice is closed as
+`refunded` and its reminders cancelled.
+
+### Stock always comes back
+
+Owner directive (Nov 2026): "return stock automatically when a refund cancels
+the order — ALWAYS. If not it makes the stock unfaithful." Every cancellation
+— Refund → *Also cancel order*, the order drawer's **Cancel**, and approving a
+customer's cancellation request — runs `sales.service.restockCancelledOrder`
+before the status flips, in the same transaction:
+
+1. **Release holds** (reservations) — as before.
+2. **Return what the order took** — `stockService.returnOrderStock` reads the
+   movement ledger (`stock.repo.netSoldByOrder`: the order's `sale` movements
+   less any `return` already booked, per variant × location) and books a
+   `return` movement for each, at the cost the sale went out at. Ledger-driven
+   so a rewig substitution (a sibling variant) and a pre-order drawn later by
+   the allocator come back too; netting makes a retry a no-op.
+3. **Books follow the shelf only if the cost was booked.** A paid order's
+   order.paid journal posted COGS, so each `return` posts DR Inventory FG /
+   CR COGS. A part-paid order's draw is GL-excluded (no COGS yet), so its
+   return is physical only (`postGl: false`). The test is
+   `sales.service.isCogsBooked`: fully paid, or the sale journal exists.
+4. Returned units are offered to waiting pre-orders first (`return` now
+   enqueues `stock.received`, like a receipt).
+
+If the stock can't be put back, the cancellation fails rather than leaving a
+cancelled order with its units still counted as sold. A refund that does
+**not** cancel (e.g. a goodwill refund on a completed order) moves no stock.
 
 ## Safety
 

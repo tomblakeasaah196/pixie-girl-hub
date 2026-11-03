@@ -2292,9 +2292,10 @@ export function OrderDetailPage() {
         message={
           <div className="space-y-3">
             <p>
-              This releases the stock the order is holding and moves it to the
-              archive. You can reinstate it afterwards, but any deposit it
-              carries is forfeited to income and cannot be brought back.
+              Everything the order is holding or has taken goes back into stock,
+              and the order moves to the archive. You can reinstate it
+              afterwards, but any deposit it carries is forfeited to income and
+              cannot be brought back.
             </p>
             <div>
               <div className="text-[12px] font-semibold text-text-primary mb-1.5">

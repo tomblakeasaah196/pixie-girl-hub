@@ -501,8 +501,8 @@ export function RefundDrawer({
                           ? `The customer asked to cancel (${quote.pending_cancellation_number}) — this refund settles that request.`
                           : cancelOrder
                             ? quote.revenue_recognised
-                              ? "The order is cancelled and its held stock released."
-                              : "The order is cancelled and its held stock released. Anything you don't refund is kept as the cancellation fee."
+                              ? "The order is cancelled and every item it took goes back into stock."
+                              : "The order is cancelled and every item it took goes back into stock. Anything you don't refund is kept as the cancellation fee."
                             : "Turn on if the customer is cancelling the order."}
                       </p>
                     </Card>

@@ -47,7 +47,7 @@ const MOVEMENT_GL = {
  * in this module goes through here — never call repo.recordMovement
  * directly, or the books drift from the movement ledger.
  */
-async function applyMovement({ client, brand, input, user_id }) {
+async function applyMovement({ client, brand, input, user_id, postGl = true }) {
   const m = await repo.recordMovement({ client, brand, input, user_id });
   let costBefore = null;
   if (!costing.isCostingExempt(m.movement_type)) {
@@ -68,7 +68,11 @@ async function applyMovement({ client, brand, input, user_id }) {
     });
   }
 
-  const gl = MOVEMENT_GL[m.movement_type];
+  // postGl=false: the physical half only. Used when the goods are going back
+  // on the shelf from a sale whose cost was never booked (a part-paid order:
+  // its 'sale' draw is GL-excluded and order.paid hasn't posted COGS), so a
+  // DR Inventory / CR COGS here would invent a negative cost of sale.
+  const gl = postGl ? MOVEMENT_GL[m.movement_type] : null;
   if (gl) {
     const { money, toCurrencyString } = require("../../utils/money");
     const unitCost =
@@ -127,9 +131,12 @@ async function applyMovement({ client, brand, input, user_id }) {
   // movement (writes on the caller's tx client), deduped per movement so an
   // at-least-once dispatch never enqueues twice, and only for inbound types so a
   // sale/reserve/return never triggers a pointless sweep.
+  // A 'return' (a cancelled / amended order's units back on the shelf) is
+  // offered to waiting pre-orders first, exactly like a receipt.
   const RAISES_ON_HAND = m.movement_type === "receive"
     || m.movement_type === "production_in"
-    || m.movement_type === "adjustment_in";
+    || m.movement_type === "adjustment_in"
+    || m.movement_type === "return";
   if (client && RAISES_ON_HAND && Number(m.quantity) > 0 && m.variant_id) {
     try {
       const outbox = require("../../shared/outbox/outbox");
@@ -533,6 +540,8 @@ async function returnFromSale({
   unit_cost_ngn,
   user_id,
   reason,
+  // false when the sale's cost was never booked (see applyMovement).
+  postGl = true,
 }) {
   const qty = Math.abs(quantity);
   if (qty <= 0) return null;
@@ -540,6 +549,7 @@ async function returnFromSale({
     client,
     brand,
     user_id,
+    postGl,
     input: {
       variant_id,
       location_id,
@@ -568,6 +578,56 @@ async function returnFromSale({
     request_id: null,
   });
   return m;
+}
+
+/**
+ * Put EVERYTHING a sales order still has off the shelf back on it — the stock
+ * half of cancelling an order (owner directive, Nov 2026: "return stock
+ * automatically when a refund cancels the order, ALWAYS — if not it makes the
+ * stock unfaithful").
+ *
+ * Driven by the movement ledger (repo.netSoldByOrder), not the order lines, so
+ * it returns exactly what left: substituted siblings, pre-orders the allocator
+ * drew later, each at the location it was taken from and at the cost it went
+ * out at. Units already returned (a Change Order, an earlier run) are netted
+ * off, so a retry is a no-op.
+ *
+ * `cogsBooked`: whether this order's cost of sale is (or is about to be) on
+ * the books — the order.paid sale journal posts COGS for every line. Then each
+ * 'return' posts DR Inventory / CR COGS and the books follow the shelf. When
+ * it isn't (a part-paid order: the draw at first payment is GL-excluded), the
+ * return is physical only — inventory never left the books.
+ *
+ * Call inside the caller's transaction. Returns [{variant_id, location_id,
+ * quantity}].
+ */
+async function returnOrderStock({
+  client,
+  brand,
+  order_id,
+  user_id,
+  cogsBooked,
+  reason,
+}) {
+  const rows = await repo.netSoldByOrder({ client, brand, reference_id: order_id });
+  const out = [];
+  for (const r of rows) {
+    if (!(r.sold > 0)) continue;
+    await returnFromSale({
+      client,
+      brand,
+      variant_id: r.variant_id,
+      location_id: r.location_id,
+      quantity: r.sold,
+      reference_id: order_id,
+      unit_cost_ngn: r.unit_cost_ngn,
+      user_id,
+      reason,
+      postGl: cogsBooked === true,
+    });
+    out.push({ variant_id: r.variant_id, location_id: r.location_id, quantity: r.sold });
+  }
+  return out;
 }
 
 /**
@@ -1994,6 +2054,7 @@ module.exports = {
   recordMovement,
   deductForSale,
   returnFromSale,
+  returnOrderStock,
   receiveStock,
   reserveForOrder,
   reserveForCart,

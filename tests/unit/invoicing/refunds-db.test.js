@@ -14,7 +14,7 @@ test("Refunds — real migration + SQL under PGlite", () => {
   );
   if (check.error || check.status !== 0)
     throw new Error(`${check.error?.message ?? ""}\n${check.stdout}\n${check.stderr}`);
-  if (!/# pass 6\b/.test(check.stdout))
-    throw new Error(`expected 6 passing cases\n${check.stdout}`);
+  if (!/# pass 7\b/.test(check.stdout))
+    throw new Error(`expected 7 passing cases\n${check.stdout}`);
   if (!/# fail 0\b/.test(check.stdout)) throw new Error(check.stdout);
 }, 150_000);

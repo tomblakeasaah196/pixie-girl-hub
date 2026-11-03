@@ -2392,6 +2392,75 @@ async function cancelOrder({ brand, user, request_id, id, reason }) {
 }
 
 /**
+ * Is the order's cost of sale on the books (or about to be)? The order.paid
+ * sale journal posts COGS for every line; it is posted post-commit once the
+ * order is fully paid, and posts even if the order is cancelled in between —
+ * so "fully paid, or the journal exists" is the test. A part-paid order's
+ * stock draw is GL-excluded, so its cost was never booked.
+ */
+async function isCogsBooked({ client, brand, order }) {
+  if (order.fully_paid_at) return true;
+  const accountingRepo = require("../accounting/accounting.repo");
+  const entry = await accountingRepo.findEntryBySource({
+    client,
+    brand,
+    source_type: "sales",
+    source_id: order.order_id,
+  });
+  return Boolean(entry);
+}
+
+/**
+ * The stock half of cancelling an order, in the caller's transaction:
+ *   1. release whatever the order still HOLDS (reservations — Flexi Pay D8
+ *      reserves at placement; releaseOrderReservation reads the order's own
+ *      ledger, so an order with no hold is a clean no-op);
+ *   2. put back on the shelf every unit it actually TOOK (a part payment draws
+ *      stock as a real sale; a paid order drew it all). A cancelled order keeps
+ *      nothing, so leaving those units "sold" would make the stock count lie
+ *      (owner directive, Nov 2026). Ledger-driven and idempotent — see
+ *      stockService.returnOrderStock. Not wrapped in a try/catch on purpose: if
+ *      the stock can't be put back, the cancellation must not go through.
+ */
+async function restockCancelledOrder({ client, brand, user, order, cogsBooked }) {
+  const id = order.order_id;
+  const loc = await stockRepo.getDefaultLocation({ client, brand });
+  if (loc) {
+    for (const line of order.lines || []) {
+      if (!line.variant_id) continue;
+      try {
+        await stockService.releaseOrderReservation({
+          client,
+          brand,
+          variant_id: line.variant_id,
+          location_id: loc.location_id,
+          quantity: line.quantity,
+          reference_id: order.order_id,
+          user_id: user.user_id,
+          reason: "order cancelled",
+        });
+      } catch (err) {
+        logger.warn(
+          { err, order_id: id, variant_id: line.variant_id },
+          "reservation release on cancel skipped",
+        );
+      }
+    }
+  }
+  return stockService.returnOrderStock({
+    client,
+    brand,
+    order_id: id,
+    user_id: user.user_id,
+    cogsBooked:
+      typeof cogsBooked === "boolean"
+        ? cogsBooked
+        : await isCogsBooked({ client, brand, order }),
+    reason: `Order cancelled — ${order.order_number}`,
+  });
+}
+
+/**
  * The cancellation itself, in the caller's transaction. Shared by the order
  * drawer's Cancel (unpaid orders, above) and Payments → Refund with "also
  * cancel this order" (refund.service), which may cancel a PAID order — the
@@ -2410,37 +2479,12 @@ async function cancelOrderInTx({
   order,
   reason,
   forfeitDeposits = true,
+  // Is this order's cost of sale on the books? Decides whether returned units
+  // reverse COGS. Computed when the caller doesn't know (see isCogsBooked).
+  cogsBooked,
 }) {
   const id = order.order_id;
-  // Release whatever THIS order holds so the units return to available
-  // stock. Every plan reserves at placement now (Flexi Pay D8);
-  // releaseOrderReservation reads the order's own movement ledger, so
-  // legacy orders with no hold are a clean no-op.
-  {
-    const loc = await stockRepo.getDefaultLocation({ client, brand });
-    if (loc) {
-      for (const line of order.lines || []) {
-        if (!line.variant_id) continue;
-        try {
-          await stockService.releaseOrderReservation({
-            client,
-            brand,
-            variant_id: line.variant_id,
-            location_id: loc.location_id,
-            quantity: line.quantity,
-            reference_id: order.order_id,
-            user_id: user.user_id,
-            reason: "order cancelled",
-          });
-        } catch (err) {
-          logger.warn(
-            { err, order_id: id, variant_id: line.variant_id },
-            "reservation release on cancel skipped",
-          );
-        }
-      }
-    }
-  }
+  await restockCancelledOrder({ client, brand, user, order, cogsBooked });
   const o = await repo.setStatus({ client, brand, id, status: "cancelled" });
   // Stamp when — and why, when a reason is supplied (e.g. the system
   // auto-cancel of an abandoned checkout or a superseded duplicate) — so the
@@ -3306,6 +3350,12 @@ async function reviewCancellation({
       notes,
     });
     if (decision === "approve") {
+      // Stock first, while the order still lists its lines: release its holds
+      // and put back everything it took — an approved cancellation keeps no
+      // goods, so the shelf count must get them back.
+      const toCancel = await repo.findById({ client, brand, id: cr.order_id });
+      if (toCancel)
+        await restockCancelledOrder({ client, brand, user, order: toCancel });
       await repo.setStatus({
         client,
         brand,
@@ -3626,6 +3676,7 @@ module.exports = {
   recordSubscriptionCharge,
   cancelOrder, // orders are cancelled (the 'archive' equivalent), never hard-deleted
   cancelOrderInTx,
+  isCogsBooked,
   restoreOrder, // un-cancel from the archive: re-holds stock, refuses forfeited deposits
   setOrderStatus,
   setSpecificInstructions,

@@ -277,13 +277,21 @@ Care & Accessories is on or orders are waiting) · **POS Reconciliation** ·
   order past the expiry window), **Instalment plan abandoned**, or superseded by
   a paid duplicate. An older order may say *no reason recorded (cancelled by
   hand)* — those pre-date the reason picker.
+- *What happens to the stock when an order is cancelled?* It **always** goes
+  back on the shelf automatically, in the same step — whether you cancel from
+  the order (**Cancel**), cancel it with a refund (**Refund → Also cancel
+  order**), approve the customer's cancellation request, or the system
+  cancels it. Units the order was only holding are released, and units it had
+  already taken (a part payment takes the stock as a sale) are booked back in
+  as a **return** — you'll see it in Stock → Movements against the order.
+  Waiting pre-orders get first claim on them. No Stock → Adjustments needed.
 - *The system cancelled an order on its own — when is it allowed to?* Only when
   an order is unpaid or part-paid; a fully paid order is never auto-cancelled
   (that needs a refund). Three sweeps do it: an unpaid **self-serve** checkout
   (Website, sales campaign, public form) past **24 hours** with ₦0 paid; an
   **instalment** order with money on it but no payment for the abandonment
   window; and a **pending duplicate** of an order the customer has just paid
-  under another number. All three release the stock the order was holding. The
+  under another number. All three put the order's stock back on the shelf. The
   windows live at Sales → **Payments** (`/sales?tab=payments`) — the expiry
   cannot be set below 24 hours. Any payment above ₦0 takes an order out of the
   abandoned-checkout sweep for good.
@@ -1290,8 +1298,9 @@ refunds, and a live view of who still owes us (accounts receivable ageing).
   the overpaid amount (there's an **Overpayment ₦…** shortcut). After it's
   recorded the order's paid figure drops by that amount, so "In credit" clears.
 - *Refund AND cancel an order?* In the refund form turn on **Also cancel order
-  …**. The order is cancelled, its held stock released, and the invoice closed
-  as refunded. On an order that wasn't fully paid, anything you don't refund is
+  …**. The order is cancelled, **every item it held or took goes back into
+  stock automatically** (waiting pre-orders get first claim), and the invoice
+  closed as refunded. On an order that wasn't fully paid, anything you don't refund is
   kept as the cancellation fee. If the customer already asked to cancel, the
   switch is forced on and the refund settles that request. Dispatched or
   completed orders can't be cancelled — refund without cancelling.

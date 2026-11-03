@@ -83,6 +83,8 @@ import {
 import { generateReceipt } from "./api";
 import type { OrderServiceJob, RestoreShortLine } from "./api";
 import { ChangeOrderModal } from "./ChangeOrderModal";
+import { OrderRefundsCard } from "./OrderRefundsCard";
+import { RefundDrawer } from "@/pages/invoicing/RefundDrawer";
 import { useToastStore } from "@/components/notifications/NotificationToast";
 import { toastReport } from "@/lib/error-report";
 import { saveFileFromUrl } from "@/lib/api";
@@ -331,6 +333,10 @@ export function OrderDetailPage() {
   // server-side and stay on the ledger below for good. Recording here also
   // settles the order's invoice in the same commit, so both screens agree.
   const canEditSales = useAuthStore((s) => s.can)("sales", "edit");
+  // Refund (Payments → Refund): money already sent back to the customer.
+  // Offered once something has been paid on the order's invoice.
+  const canRefundPerm = useAuthStore((s) => s.can)("invoicing", "approve");
+  const [refundOpen, setRefundOpen] = useState(false);
   const manualAllowed =
     paymentSettings?.allow_staff_recorded_manual_payments === true;
   const addPayment = useAddPayment(orderId ?? "");
@@ -605,6 +611,11 @@ export function OrderDetailPage() {
     : null;
   const statusMeta = order ? ORDER_STATUS[order.status] : null;
   const balanceDue = Number(order?.balance_due_ngn ?? 0);
+  const canRefund =
+    canRefundPerm &&
+    !!invoice &&
+    !["draft", "void", "refunded"].includes(invoice.status) &&
+    Number(order?.amount_paid_ngn ?? 0) > 0;
   const historyLtv = (contactHistory?.orders ?? []).reduce(
     (sum, o) => sum + Number(o.total_ngn || 0),
     0,
@@ -786,15 +797,33 @@ export function OrderDetailPage() {
               money, held in Customer Deposits until Finance refunds it or
               keeps it as credit. */}
           {order && Number(order.balance_due_ngn) < -0.005 && (
-            <span title="The customer paid more than this order's total. The excess is held for them — refund it or keep it as credit for their next order.">
-              <Pill tone="info">
-                In credit{" "}
-                <MoneyText
-                  ngn={Math.abs(Number(order.balance_due_ngn))}
-                  className="ml-1"
-                />
-              </Pill>
-            </span>
+            canRefund ? (
+              <button
+                type="button"
+                onClick={() => setRefundOpen(true)}
+                title="The customer paid more than this order's total. Tap to refund the excess."
+                className="rounded-full focus-visible:outline focus-visible:outline-2 focus-visible:outline-accent"
+              >
+                <Pill tone="info">
+                  In credit{" "}
+                  <MoneyText
+                    ngn={Math.abs(Number(order.balance_due_ngn))}
+                    className="ml-1"
+                  />{" "}
+                  · Refund
+                </Pill>
+              </button>
+            ) : (
+              <span title="The customer paid more than this order's total. The excess is held for them — refund it or keep it as credit for their next order.">
+                <Pill tone="info">
+                  In credit{" "}
+                  <MoneyText
+                    ngn={Math.abs(Number(order.balance_due_ngn))}
+                    className="ml-1"
+                  />
+                </Pill>
+              </span>
+            )
           )}
           <div className="ml-auto flex items-center gap-2 flex-wrap">
             {/* Accepting money is the primary action on an unpaid order, so it
@@ -1763,6 +1792,15 @@ export function OrderDetailPage() {
                 </div>
               )}
 
+              {/* Refunds — money sent back on this order, and the button to
+                  record another. Stays visible on a cancelled order (a kept
+                  deposit can still be handed back). */}
+              <OrderRefundsCard
+                orderId={order.order_id}
+                canRefund={canRefund}
+                onRefund={() => setRefundOpen(true)}
+              />
+
               {/* Stylist Studio — operations stage tracker. Shown whenever a
                   job exists (even if the order's lines predate line_kind
                   stamping) or the order clearly needs styling. */}
@@ -2235,6 +2273,12 @@ export function OrderDetailPage() {
           </div>
         </>
       )}
+
+      <RefundDrawer
+        open={refundOpen}
+        onClose={() => setRefundOpen(false)}
+        invoiceId={invoice?.invoice_id ?? null}
+      />
 
       <ConfirmDialog
         open={confirmCancel}

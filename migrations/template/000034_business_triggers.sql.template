@@ -219,8 +219,11 @@ DECLARE
 BEGIN
   v_order_id := COALESCE(NEW.order_id, OLD.order_id);
 
-  -- Sum captured/authorised payments
-  SELECT COALESCE(SUM(amount_ngn),0), MAX(recorded_at)
+  -- Sum captured/authorised payments, net of what has been refunded from
+  -- them (000101/000397: a refund recorded in Payments → Refunds writes the
+  -- deposit part back onto the payment it came from, so an overpayment
+  -- refund brings the order back to "settled" instead of "in credit").
+  SELECT COALESCE(SUM(amount_ngn - refunded_amount_ngn),0), MAX(recorded_at)
     INTO v_paid, v_last_pay
     FROM {{BUSINESS}}.sales_order_payments
    WHERE order_id = v_order_id

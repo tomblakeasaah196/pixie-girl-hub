@@ -6,6 +6,9 @@ import type {
   PaymentApplyInput,
   CreditNote,
   CreditNoteCreateInput,
+  Refund,
+  RefundInput,
+  RefundQuote,
   Receipt,
   ReceiptIssueInput,
   InvoiceReminder,
@@ -35,6 +38,8 @@ export interface InvoiceListParams {
   order_id?: string;
   overdue?: boolean;
   search?: string;
+  /** Only invoices with money paid that can still be refunded. */
+  refundable?: boolean;
   page?: number;
   page_size?: number;
 }
@@ -66,7 +71,29 @@ export const listInvoiceReceipts = (id: string) =>
 export const getInvoiceDelivery = (id: string) =>
   api.get<InvoiceDelivery>(`${S}/invoices/${id}/delivery`);
 
-// ── Credit notes ────────────────────────────────────────────
+// ── Refunds ─────────────────────────────────────────────────
+
+export interface RefundListParams {
+  order_id?: string;
+  invoice_id?: string;
+  search?: string;
+  page?: number;
+  page_size?: number;
+}
+
+export const listRefunds = ({ ...rest }: RefundListParams = {}) =>
+  api.get<PaginatedResponse<Refund>>(`${S}/refunds${qs(rest)}`);
+
+export const getRefund = (id: string) =>
+  api.get<Refund>(`${S}/refunds/${id}`);
+
+export const getRefundQuote = (invoiceId: string) =>
+  api.get<RefundQuote>(`${S}/invoices/${invoiceId}/refund-quote`);
+
+export const recordRefund = (input: RefundInput) =>
+  api.post<Refund>(`${S}/refunds`, input);
+
+// ── Credit notes (legacy) ───────────────────────────────────
 
 export interface CreditNoteListParams {
   status?: string;

@@ -1,0 +1,84 @@
+-- ============================================================
+-- TEMPLATE 000101 — Refunds (Payments → Refunds, order Refunds card)
+-- Pixie Girl Hub · JBS Praxis · V2.2
+--
+-- Substitute {{BUSINESS}} with the brand schema (pixiegirl / faitlynhair).
+-- Applied to NEW brands by bootstrap and to EXISTING brands by
+-- repair-business-schema.js (and migration 000397). No new table here on
+-- purpose: the runner re-runs sentinel-less templates on every repair, which
+-- is safe because every statement is idempotent.
+--
+-- WHY (owner directive, Nov 2026): "credit notes lose them — they know the
+-- word refund." A refund is money that has ALREADY gone back to the customer
+-- (bank transfer, cash or a gateway reversal), recorded in one step against a
+-- paid or part-paid invoice: amount, reason, how it was sent, optional
+-- transaction id. No line items, no draft → issue.
+--
+-- A refund is stored as a credit_notes row with kind = 'refund' and status
+-- 'refunded' (one table, so the delivery-fee review, the documents and the
+-- history keep working). The columns below record where the money came from,
+-- which decides the journal (see src/modules/invoicing/refund.service.js):
+--   from_deposits_ngn      DR Customer Deposits 2400 — overpayment / unearned deposit
+--   from_other_income_ngn  DR Other Income 4900      — a deposit forfeited on cancel
+--   from_credit_ngn        DR Accounts Receivable    — an old credit note never paid out
+--   from_sale_ngn          DR Sales Returns + VAT    — a recognised sale given back
+-- The deposit / other-income parts are also written onto the order's payment
+-- rows (sales_order_payments.refunded_amount_ngn) so amount_paid_ngn nets
+-- them off — see 000034 fn_sales_order_recompute_paid.
+-- ============================================================
+
+ALTER TABLE {{BUSINESS}}.credit_notes
+  ADD COLUMN IF NOT EXISTS kind TEXT NOT NULL DEFAULT 'credit_note';
+ALTER TABLE {{BUSINESS}}.credit_notes
+  DROP CONSTRAINT IF EXISTS credit_notes_kind_check;
+ALTER TABLE {{BUSINESS}}.credit_notes
+  ADD CONSTRAINT credit_notes_kind_check CHECK (kind IN ('credit_note','refund'));
+
+ALTER TABLE {{BUSINESS}}.credit_notes
+  ADD COLUMN IF NOT EXISTS order_id UUID
+    REFERENCES {{BUSINESS}}.sales_orders (order_id) ON DELETE SET NULL;
+ALTER TABLE {{BUSINESS}}.credit_notes
+  ADD COLUMN IF NOT EXISTS from_deposits_ngn NUMERIC(14,2) NOT NULL DEFAULT 0;
+ALTER TABLE {{BUSINESS}}.credit_notes
+  ADD COLUMN IF NOT EXISTS from_other_income_ngn NUMERIC(14,2) NOT NULL DEFAULT 0;
+ALTER TABLE {{BUSINESS}}.credit_notes
+  ADD COLUMN IF NOT EXISTS from_credit_ngn NUMERIC(14,2) NOT NULL DEFAULT 0;
+ALTER TABLE {{BUSINESS}}.credit_notes
+  ADD COLUMN IF NOT EXISTS from_sale_ngn NUMERIC(14,2) NOT NULL DEFAULT 0;
+ALTER TABLE {{BUSINESS}}.credit_notes
+  ADD COLUMN IF NOT EXISTS paid_from_account_code TEXT;
+ALTER TABLE {{BUSINESS}}.credit_notes
+  ADD COLUMN IF NOT EXISTS cancelled_order BOOLEAN NOT NULL DEFAULT false;
+ALTER TABLE {{BUSINESS}}.credit_notes
+  ADD COLUMN IF NOT EXISTS journal_entry_id UUID;
+ALTER TABLE {{BUSINESS}}.credit_notes
+  ADD COLUMN IF NOT EXISTS payment_allocations JSONB NOT NULL DEFAULT '[]'::jsonb;
+ALTER TABLE {{BUSINESS}}.credit_notes
+  ADD COLUMN IF NOT EXISTS refunded_by UUID
+    REFERENCES shared.users (user_id) ON DELETE SET NULL;
+ALTER TABLE {{BUSINESS}}.credit_notes
+  ADD COLUMN IF NOT EXISTS client_idempotency_key TEXT;
+
+-- A double-tapped "Record Refund" must never pay the customer twice.
+CREATE UNIQUE INDEX IF NOT EXISTS uq_{{BUSINESS}}_credit_notes_idempotency
+  ON {{BUSINESS}}.credit_notes (client_idempotency_key)
+  WHERE client_idempotency_key IS NOT NULL;
+CREATE INDEX IF NOT EXISTS idx_{{BUSINESS}}_credit_notes_order
+  ON {{BUSINESS}}.credit_notes (order_id) WHERE order_id IS NOT NULL;
+
+-- Reasons a hair business actually refunds for.
+ALTER TABLE {{BUSINESS}}.credit_notes
+  DROP CONSTRAINT IF EXISTS credit_notes_reason_category_check;
+ALTER TABLE {{BUSINESS}}.credit_notes
+  ADD CONSTRAINT credit_notes_reason_category_check
+  CHECK (reason_category IN ('return','damage','price_correction','customer_dispute',
+                             'duplicate_invoice','goodwill','other',
+                             'overpayment','order_cancelled','duplicate_payment',
+                             'wrong_amount'));
+
+-- Refunds are numbered <PREFIX>-RF-0001, never "-CN-".
+INSERT INTO shared.document_numbering (business, document_type, prefix, padding, next_number)
+SELECT bc.business_key, 'refund', bc.document_prefix || '-RF', 4, 1
+  FROM shared.business_config bc
+ WHERE bc.business_key = '{{BUSINESS}}'
+ON CONFLICT (business, document_type) DO NOTHING;

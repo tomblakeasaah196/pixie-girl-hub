@@ -4,7 +4,6 @@ import {
   Send,
   CreditCard,
   XCircle,
-  FileText,
   Plus,
   X,
   Package,
@@ -12,6 +11,7 @@ import {
   ShieldAlert,
   Link2,
   Share2,
+  Undo2,
 } from "lucide-react";
 import { useNavigate } from "react-router-dom";
 import { Drawer } from "@/components/ui/Drawer";
@@ -45,7 +45,7 @@ import {
   useInvoiceDelivery,
 } from "./hooks";
 import { INVOICE_STATUS, REMINDER_STATUS, SEND_VIA_OPTIONS } from "./constants";
-import { CreditNoteCreateDrawer } from "./CreditNoteCreateDrawer";
+import { RefundDrawer } from "./RefundDrawer";
 import { DeliveryPanel } from "./DeliveryPanel";
 import { ReceiptRow } from "./ReceiptRow";
 import type { InvoiceSendInput } from "./types";
@@ -124,7 +124,7 @@ export function InvoiceDetail({
   const [receiptAmount, setReceiptAmount] = useState("");
   const [receiptMethod, setReceiptMethod] = useState("bank_transfer");
   const [confirmVoid, setConfirmVoid] = useState(false);
-  const [showCreditNote, setShowCreditNote] = useState(false);
+  const [showRefund, setShowRefund] = useState(false);
 
   const handleDownloadPdf = async () => {
     try {
@@ -331,6 +331,19 @@ export function InvoiceDetail({
   const canRecordHere = canPay && (!isOrderBacked || manualAllowed);
   const canVoid =
     !!invoice && invoice.status !== "void" && invoice.status !== "paid";
+  // Refund: only once money has been paid on it (the order's paid figure for
+  // an order-backed invoice — it carries any overpayment).
+  const canRefundPerm = useAuthStore((s) => s.can)("invoicing", "approve");
+  const paidOnIt = Number(
+    (isOrderBacked ? backingOrder?.amount_paid_ngn : null) ??
+      invoice?.amount_paid_ngn ??
+      0,
+  );
+  const canRefund =
+    canRefundPerm &&
+    !!invoice &&
+    !["draft", "void", "refunded"].includes(invoice.status) &&
+    paidOnIt > 0;
 
   return (
     <>
@@ -933,14 +946,16 @@ export function InvoiceDetail({
 
             {/* Actions */}
             <div className="flex flex-wrap gap-2">
-              <Button
-                variant="secondary"
-                size="sm"
-                icon={<FileText className="w-3.5 h-3.5" />}
-                onClick={() => setShowCreditNote(true)}
-              >
-                New Credit Note
-              </Button>
+              {canRefund && (
+                <Button
+                  variant="secondary"
+                  size="sm"
+                  icon={<Undo2 className="w-3.5 h-3.5" />}
+                  onClick={() => setShowRefund(true)}
+                >
+                  Refund
+                </Button>
+              )}
               {canVoid && (
                 <Button
                   variant="danger"
@@ -966,12 +981,10 @@ export function InvoiceDetail({
         busy={voidInvoice.isPending}
       />
 
-      <CreditNoteCreateDrawer
-        open={showCreditNote}
-        onClose={() => setShowCreditNote(false)}
-        onCreated={() => setShowCreditNote(false)}
+      <RefundDrawer
+        open={showRefund}
+        onClose={() => setShowRefund(false)}
         invoiceId={invoice?.invoice_id ?? null}
-        invoiceNumber={invoice?.invoice_number ?? null}
       />
     </>
   );

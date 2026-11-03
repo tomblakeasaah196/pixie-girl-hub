@@ -181,6 +181,16 @@ async function listInvoices({
       `i.status NOT IN ('paid','void','refunded') AND i.due_date < CURRENT_DATE`,
     );
   }
+  // Refund picker: paid or part-paid invoices only — never a draft, a void,
+  // an invoice still awaiting its first payment, or one already fully
+  // refunded. The order's paid figure wins for an order-backed invoice
+  // (it carries any overpayment, which the invoice caps at its total).
+  if (filters.refundable) {
+    where.push(
+      `i.status NOT IN ('draft','void','refunded')
+       AND COALESCE(o.amount_paid_ngn, i.amount_paid_ngn) > 0`,
+    );
+  }
   // Free-text search across the four things a picker actually greps for:
   // invoice number, customer name, order number, and the order's line
   // descriptions ("order details"). ILIKE so "flh-inv-0159" matches
@@ -201,13 +211,22 @@ async function listInvoices({
   }
   const w = where.length ? `WHERE ${where.join(" AND ")}` : "";
   const run = ex(client);
+  // The count needs the same joins as the read: the search and refundable
+  // filters reference the customer (c) and the order (o). Without them every
+  // search failed with "missing FROM-clause entry for table c".
   const { rows: c } = await run(
-    `SELECT COUNT(*)::int AS total FROM ${t(brand, "invoices")} i ${w}`,
+    `SELECT COUNT(*)::int AS total
+       FROM ${t(brand, "invoices")} i
+       LEFT JOIN shared.contacts c ON c.contact_id = i.contact_id
+       LEFT JOIN ${t(brand, "sales_orders")} o ON o.order_id = i.order_id
+       ${w}`,
     params,
   );
   const { rows } = await run(
     `SELECT i.*, c.display_name AS contact_name,
             o.order_number, o.status AS order_status,
+            o.amount_paid_ngn AS order_amount_paid_ngn,
+            o.total_ngn AS order_total_ngn,
             ls.line_summary, ls.line_count
        FROM ${t(brand, "invoices")} i
        LEFT JOIN shared.contacts c ON c.contact_id = i.contact_id
@@ -377,10 +396,16 @@ async function insertCreditNoteLine({ client, brand, line }) {
 }
 async function findCreditNoteById({ client, brand, id }) {
   const { rows } = await ex(client)(
-    `SELECT cn.*, i.invoice_number, c.display_name AS contact_name
+    `SELECT cn.*, i.invoice_number, c.display_name AS contact_name,
+            o.order_number, o.order_id AS linked_order_id,
+            COALESCE(rc.display_name, ru.email) AS refunded_by_name
        FROM ${t(brand, "credit_notes")} cn
        LEFT JOIN ${t(brand, "invoices")} i ON i.invoice_id = cn.invoice_id
        LEFT JOIN shared.contacts c ON c.contact_id = i.contact_id
+       LEFT JOIN ${t(brand, "sales_orders")} o ON o.order_id = COALESCE(cn.order_id, i.order_id)
+       LEFT JOIN shared.users ru ON ru.user_id = COALESCE(cn.refunded_by, cn.issued_by)
+       LEFT JOIN shared.staff_profiles rsp ON rsp.profile_id = ru.staff_profile_id
+       LEFT JOIN shared.contacts rc ON rc.contact_id = rsp.contact_id
       WHERE cn.credit_note_id = $1`,
     [id],
   );

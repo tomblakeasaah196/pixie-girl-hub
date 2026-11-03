@@ -56,6 +56,11 @@ describe("invoicing.repo.listInvoices — free-text search", () => {
       assertPlaceholdersMatchParams(sql, db.query.mock.calls[idx][1]);
     }
 
+    // The COUNT must carry the same joins as the read — without them every
+    // search failed in PostgreSQL ("missing FROM-clause entry for table c").
+    expect(countSql).toMatch(/LEFT JOIN shared\.contacts c ON/);
+    expect(countSql).toMatch(/LEFT JOIN faitlynhair\.sales_orders o ON/);
+
     // One shared bound parameter for the four ILIKEs, wrapped in %…%.
     expect(db.query.mock.calls[0][1]).toEqual(["%yinka%"]);
     // Same clause is applied to the read, with LIMIT/OFFSET appended.

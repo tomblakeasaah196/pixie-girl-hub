@@ -50,7 +50,20 @@ router.post("/invoices/:id/void", can("delete"), controller.voidInvoice);
 router.get("/invoices/:id/receipts", can("view"), controller.listReceipts);
 router.get("/invoices/:id/delivery", can("view"), controller.getDelivery);
 
-// Credit notes
+// Refunds — money already sent back to the customer, recorded in one step.
+// Recording one moves money on the books, so it takes the approve action.
+router.get("/refunds", can("view"), controller.listRefunds);
+router.get("/refunds/:cnId", can("view"), controller.getCreditNote);
+router.get("/invoices/:id/refund-quote", can("view"), controller.getRefundQuote);
+router.post(
+  "/refunds",
+  can("approve"),
+  validator.validateRefundRecord,
+  controller.recordRefund,
+);
+
+// Credit notes (legacy — kept so old documents and integrations still read;
+// the admin UI records refunds instead)
 router.get("/credit-notes", can("view"), controller.listCreditNotes);
 router.post(
   "/credit-notes",

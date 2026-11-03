@@ -1,6 +1,7 @@
 import type {
   InvoiceStatus,
   CreditNoteStatus,
+  RefundReasonCategory,
   ReminderStatus,
   CommsStatus,
 } from "./types";
@@ -64,6 +65,36 @@ export const CREDIT_NOTE_REASON_OPTIONS = [
   { value: "goodwill", label: "Goodwill" },
   { value: "other", label: "Other" },
 ] as const;
+
+// Refund reasons in the words the team uses — no accounting jargon.
+export const REFUND_REASON_OPTIONS: { value: RefundReasonCategory; label: string }[] = [
+  { value: "overpayment", label: "Customer overpaid" },
+  { value: "order_cancelled", label: "Order cancelled" },
+  { value: "return", label: "Item returned" },
+  { value: "damage", label: "Damaged / faulty" },
+  { value: "duplicate_payment", label: "Paid twice" },
+  { value: "wrong_amount", label: "Charged wrong amount" },
+  { value: "goodwill", label: "Goodwill" },
+  { value: "other", label: "Other" },
+];
+
+export const REFUND_METHOD_LABEL: Record<string, string> = {
+  bank_transfer: "Bank transfer",
+  cash: "Cash",
+  paystack: "Paystack",
+  nomba: "Nomba",
+  opay: "OPay",
+  stripe: "Stripe",
+};
+
+export function refundReasonLabel(category: string | null | undefined) {
+  if (!category) return null;
+  return (
+    REFUND_REASON_OPTIONS.find((o) => o.value === category)?.label ??
+    CREDIT_NOTE_REASON_OPTIONS.find((o) => o.value === category)?.label ??
+    category.replace(/_/g, " ")
+  );
+}
 
 export const SEND_VIA_OPTIONS = [
   { value: "email", label: "Email" },

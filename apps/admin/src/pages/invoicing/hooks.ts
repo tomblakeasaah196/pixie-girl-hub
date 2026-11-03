@@ -12,6 +12,7 @@ import type {
   PaymentApplyInput,
   CreditNoteCreateInput,
   ReceiptIssueInput,
+  RefundInput,
 } from "./types";
 
 function useBiz() {
@@ -179,7 +180,64 @@ export function useSendReceipt(invoiceId: string | null) {
   });
 }
 
-// ── Credit notes ────────────────────────────────────────────
+// ── Refunds ─────────────────────────────────────────────────
+
+export function useRefunds(
+  params: invoicingApi.RefundListParams = {},
+  opts: { enabled?: boolean } = {},
+) {
+  const biz = useBiz();
+  return useQuery({
+    queryKey: ["refunds", biz, params],
+    queryFn: () => invoicingApi.listRefunds(params),
+    placeholderData: keepPreviousData,
+    enabled: opts.enabled ?? true,
+  });
+}
+
+export function useRefund(id: string | null) {
+  const biz = useBiz();
+  return useQuery({
+    queryKey: ["refunds", biz, "detail", id],
+    queryFn: () => invoicingApi.getRefund(id!),
+    enabled: !!id,
+  });
+}
+
+/** What can still go back on an invoice — re-read every time it's opened. */
+export function useRefundQuote(invoiceId: string | null) {
+  const biz = useBiz();
+  return useQuery({
+    queryKey: ["refunds", biz, "quote", invoiceId],
+    queryFn: () => invoicingApi.getRefundQuote(invoiceId!),
+    enabled: !!invoiceId,
+    staleTime: 0,
+  });
+}
+
+/**
+ * Record a refund. It moves money on the order, the invoice and the books, so
+ * every screen that shows any of them refreshes.
+ */
+export function useRecordRefund() {
+  const qc = useQueryClient();
+  const biz = useBiz();
+  return useMutation({
+    mutationFn: (input: RefundInput) => invoicingApi.recordRefund(input),
+    onSuccess: () => {
+      for (const key of [
+        "refunds",
+        "credit-notes",
+        "invoices",
+        "ar-ageing",
+        "sales-orders",
+      ])
+        qc.invalidateQueries({ queryKey: [key, biz] });
+    },
+  });
+}
+
+// ── Credit notes (legacy) ───────────────────────────────────
 
 export function useCreditNotes(params: invoicingApi.CreditNoteListParams = {}) {
   const biz = useBiz();

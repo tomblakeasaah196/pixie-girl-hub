@@ -119,7 +119,7 @@ Press **⌘K** (Mac) or **Ctrl-K** (Windows) anywhere. From one box you can:
   cash requests, CRM deals, employees, deliveries, documents, **products &
   catalogue items** (search a product name or SKU).
 - **Jump to any page — and any tab within a page.** Type a module name
-  ("stock", "invoicing") *or* a tab name ("shades", "credit notes", "chart of
+  ("stock", "invoicing") *or* a tab name ("shades", "refunds", "chart of
   accounts", "approval queue") and the palette takes you straight to that tab
   (e.g. "shades" → **Catalogue › Shades**).
 - **Run a command** — e.g. type "new order" to start one.
@@ -356,8 +356,9 @@ Care & Accessories is on or orders are waiting) · **POS Reconciliation** ·
   needs the customer's recorded "yes" (channel + message reference) — that puts
   the new fee on the order and gives you a **top-up link** to send; once a
   separate payment taken *after* they agreed is on the order, **Verify & settle**.
-  A **lower** fee on an order they already paid more for needs the refunded
-  payment or credit note first. If they say no, the order stays blocked — re-price
+  A **lower** fee on an order they already paid more for needs the refund
+  first (record it with **Process Refund** on the order, then use its refund
+  number). If they say no, the order stays blocked — re-price
   it or route it to a manager to cancel/refund. The website notice customers see
   is exactly **EXTRA DELIVERY FEES MAY APPLY**.
 - *A payment came in but no order matched it?* Sales → **POS Reconciliation**
@@ -391,7 +392,9 @@ Care & Accessories is on or orders are waiting) · **POS Reconciliation** ·
   role)** get an **Overpayment on <order>** notification, so the decision never
   waits on a Finance team that isn't staffed. The excess is the customer's money
   held in **Customer Deposits 2400** — refund it, or keep it as credit for their
-  next order. A few cents over (rounding a dollar total) never counts as an
+  next order. To refund it, tap the **In credit** pill (or **Process Refund** in
+  the order's **Refunds** card): the excess is pre-filled; once it's recorded
+  the pill clears by itself. A few cents over (rounding a dollar total) never counts as an
   overpayment.
 - *An order shows ₦1,800 (or similar) "in credit" after a Nomba card payment?*
   That was the Nomba fee the customer paid on top being counted as their
@@ -601,8 +604,8 @@ Care & Accessories is on or orders are waiting) · **POS Reconciliation** ·
   message already carries the link.
 - *The change made the order CHEAPER — where does her money go?* It stays on
   her account as a credit (it shows on the order as "credit due to the
-  customer"). Refunding it is a Finance decision, not an Orders-screen one —
-  raise it with Accounts.
+  customer"). To give it back, open the order → **Refunds** card → **Process
+  Refund** (needs Invoicing **approve**).
 - *Can I change an order that's already completed?* No. Once the job is marked
   **Completed** the Change Order button disappears and the system refuses —
   raise a new order or a return instead. It's also blocked while a
@@ -1274,8 +1277,29 @@ refunds, and a live view of who still owes us (accounts receivable ageing).
 **Settings**.
 **Common tasks.**
 - *Create an invoice?* Invoicing → **Invoices** → **New Invoice** / **Create Invoice**.
-- *Issue a credit note / refund a customer on the books?* Invoicing → **Refunds**
-  → **New Credit Note** / **Issue Credit Note**.
+- *Refund a customer (they overpaid, cancelled, returned an item…)?* Invoicing
+  → **Refunds** → **Refund**, search the customer's **name, order # or invoice
+  #** (only paid / part-paid invoices are listed), then enter **how much**,
+  **why**, **how it was sent back** (bank transfer, cash, Paystack, Nomba,
+  OPay, Stripe) and optionally the **transaction ID** → **Refund ₦…**. Or from
+  the order: open it → **Refunds** card → **Process Refund**, or from the
+  invoice → **Refund**. Record it once the money has actually left — it posts
+  straight to the books and is logged under your name. There are no line items
+  and no draft/issue step. Needs Invoicing **approve**.
+- *The customer overpaid — refund just the excess?* The refund form pre-fills
+  the overpaid amount (there's an **Overpayment ₦…** shortcut). After it's
+  recorded the order's paid figure drops by that amount, so "In credit" clears.
+- *Refund AND cancel an order?* In the refund form turn on **Also cancel order
+  …**. The order is cancelled, its held stock released, and the invoice closed
+  as refunded. On an order that wasn't fully paid, anything you don't refund is
+  kept as the cancellation fee. If the customer already asked to cancel, the
+  switch is forced on and the refund settles that request. Dispatched or
+  completed orders can't be cancelled — refund without cancelling.
+- *Where do I see refunds?* Invoicing → **Refunds** (search by customer, order,
+  invoice or transaction ID; refund numbers look like **FLH-RF-0001**), and on
+  each order's **Refunds** card. Old **credit notes** (CN numbers) still show
+  there marked **Old credit note** — they never sent money; if the customer
+  still needs paying, record a refund.
 - *See who's overdue?* Invoicing → **Owed to Us** tab.
 - *Record a payment against an invoice?* Open the invoice → **Record Payment**.
   For an invoice raised from a sales order, the amount, the bank's transaction
@@ -2187,7 +2211,8 @@ Use this as the fast lookup. Format: **task → module (group) → link**.
 
 **Money in**
 - Create an invoice → Invoicing (Finance) → `/invoicing` (Invoices → New Invoice)
-- Issue a credit note → Invoicing → `/invoicing` (Refunds)
+- Refund a customer → Invoicing → `/invoicing?tab=refunds` (Refund) · or the
+  order → Refunds card → Process Refund
 - See overdue customers → Invoicing → `/invoicing` (Owed to Us)
 
 **Money out**

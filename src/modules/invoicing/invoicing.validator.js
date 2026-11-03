@@ -95,6 +95,32 @@ const creditNoteCreate = z
   })
   .strict();
 
+// Payments → Refund. Money that has ALREADY gone back to the customer — one
+// amount, no line items (refund.service splits it across the ledger).
+const refundRecord = z
+  .object({
+    invoice_id: z.string().uuid(),
+    amount_ngn: z.coerce.number().positive().max(1e12),
+    reason_category: z
+      .enum([
+        "overpayment",
+        "order_cancelled",
+        "return",
+        "damage",
+        "duplicate_payment",
+        "wrong_amount",
+        "goodwill",
+        "other",
+      ])
+      .optional(),
+    reason: z.string().max(500).optional(),
+    method: z.enum(["bank_transfer", "cash", "paystack", "nomba", "opay", "stripe"]),
+    reference: z.string().max(200).optional(),
+    cancel_order: z.boolean().optional(),
+    idempotency_key: z.string().min(8).max(100).optional(),
+  })
+  .strict();
+
 const receiptIssue = z
   .object({
     invoice_id: z.string().uuid().optional(),
@@ -167,9 +193,11 @@ module.exports = {
   validateInvoiceSend: mw(invoiceSend),
   validatePaymentApply: mw(paymentApply),
   validateCreditNoteCreate: mw(creditNoteCreate),
+  validateRefundRecord: mw(refundRecord),
   validateReceiptIssue: mw(receiptIssue),
   validateReceiptSend: mw(receiptSend),
   validateDocumentSettings: mw(documentSettings),
   invoiceCreate,
   paymentApply,
+  refundRecord,
 };

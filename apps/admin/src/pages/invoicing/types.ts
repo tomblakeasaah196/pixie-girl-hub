@@ -39,7 +39,28 @@ export type CreditNoteReasonCategory =
   | "duplicate_invoice"
   | "goodwill"
   | "other"
+  | RefundReasonCategory
   | null;
+
+/** Why money went back — the reasons a hair business actually refunds for. */
+export type RefundReasonCategory =
+  | "overpayment"
+  | "order_cancelled"
+  | "return"
+  | "damage"
+  | "duplicate_payment"
+  | "wrong_amount"
+  | "goodwill"
+  | "other";
+
+/** How the money went back to the customer. */
+export type RefundMethod =
+  | "bank_transfer"
+  | "cash"
+  | "paystack"
+  | "nomba"
+  | "opay"
+  | "stripe";
 
 export type ReminderType =
   | "pre_due"
@@ -104,6 +125,9 @@ export interface Invoice {
   /** Number + status of the order this bills for (detail fetch only). */
   order_number?: string | null;
   order_status?: string | null;
+  /** The order's own paid/total (carries an overpayment the invoice caps). */
+  order_amount_paid_ngn?: string | null;
+  order_total_ngn?: string | null;
   /** List-only: first invoice-line descriptions, joined ("order details").
    *  Powers the messaging invoice picker's row preview. */
   line_summary?: string | null;
@@ -182,6 +206,57 @@ export interface CreditNote {
   created_at: string;
   updated_at: string;
   lines?: CreditNoteLine[];
+  /** 'refund' = money sent back (Record Refund); 'credit_note' = legacy. */
+  kind?: "credit_note" | "refund";
+  order_id?: string | null;
+  order_number?: string | null;
+  linked_order_id?: string | null;
+  from_deposits_ngn?: string;
+  from_other_income_ngn?: string;
+  from_credit_ngn?: string;
+  from_sale_ngn?: string;
+  cancelled_order?: boolean;
+  refunded_by_name?: string | null;
+}
+
+/** A refund is stored as a credit_notes row with kind = 'refund'. */
+export type Refund = CreditNote;
+
+/** GET /invoicing/invoices/:id/refund-quote — what can go back, and how. */
+export interface RefundQuote {
+  invoice_id: string;
+  invoice_number: string;
+  invoice_status: InvoiceStatus;
+  contact_id: string;
+  contact_name: string | null;
+  order_id: string | null;
+  order_number: string | null;
+  order_status: string | null;
+  total_ngn: string;
+  paid_ngn: string;
+  refunded_ngn: string;
+  refund_count: number;
+  refundable_ngn: string;
+  overpaid_ngn: string;
+  revenue_recognised: boolean;
+  can_cancel_order: boolean;
+  must_cancel_order: boolean;
+  pending_cancellation_number: string | null;
+  blocked_reason: string | null;
+  methods: { value: RefundMethod; label: string }[];
+  default_method: RefundMethod;
+  default_reason: RefundReasonCategory | null;
+}
+
+export interface RefundInput {
+  invoice_id: string;
+  amount_ngn: number;
+  reason_category?: RefundReasonCategory;
+  reason?: string;
+  method: RefundMethod;
+  reference?: string;
+  cancel_order?: boolean;
+  idempotency_key?: string;
 }
 
 export interface Receipt {

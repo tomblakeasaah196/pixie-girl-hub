@@ -5,6 +5,7 @@
 "use strict";
 
 const service = require("./invoicing.service");
+const refunds = require("./refund.service");
 const { parsePagination } = require("../../utils/pagination");
 
 const base = (req) => ({
@@ -26,6 +27,8 @@ async function listInvoices(req, res) {
         // Free-text search (invoice # / customer / order # / line
         // descriptions) — the messaging invoice picker greps on these.
         search: req.query.search || undefined,
+        // The refund picker: only invoices with money on them to give back.
+        refundable: req.query.refundable === "true",
       },
       page,
       page_size,
@@ -150,6 +153,34 @@ const issueCreditNote = async (req, res) =>
     data: await service.issueCreditNote({ ...base(req), id: req.params.cnId }),
   });
 
+// Refunds (Payments → Refunds, order Refunds card)
+async function listRefunds(req, res) {
+  const { page, page_size } = parsePagination(req.query);
+  res.json(
+    await refunds.listRefunds({
+      brand: req.brand,
+      filters: {
+        order_id: req.query.order_id,
+        invoice_id: req.query.invoice_id,
+        search: req.query.search || undefined,
+      },
+      page,
+      page_size,
+    }),
+  );
+}
+const getRefundQuote = async (req, res) =>
+  res.json({
+    data: await refunds.getQuote({
+      brand: req.brand,
+      invoice_id: req.params.id,
+    }),
+  });
+const recordRefund = async (req, res) =>
+  res.status(201).json({
+    data: await refunds.recordRefund({ ...base(req), input: req.body }),
+  });
+
 // Receipts
 const listReceipts = async (req, res) =>
   res.json({
@@ -222,6 +253,9 @@ module.exports = {
   updateDocumentSettings,
   listCreditNotes,
   getCreditNote,
+  listRefunds,
+  getRefundQuote,
+  recordRefund,
   createCreditNote,
   issueCreditNote,
   listReceipts,

@@ -5,14 +5,14 @@ import { useAuthStore } from "@/stores/auth";
 import { ModuleInsights } from "@/components/insights/ModuleInsights";
 import { ArAgeingView } from "./ArAgeingView";
 import { InvoicesView } from "./InvoicesView";
-import { CreditNotesView } from "./CreditNotesView";
+import { RefundsView } from "./RefundsView";
 import { DocumentSettingsTab } from "./DocumentSettingsTab";
 
-type InvoicingTab = "ar-ageing" | "invoices" | "credit-notes" | "settings";
+type InvoicingTab = "ar-ageing" | "invoices" | "refunds" | "settings";
 const TABS: { key: InvoicingTab; label: string; icon: typeof FileText }[] = [
   { key: "invoices", label: "Invoices", icon: FileText },
   { key: "ar-ageing", label: "Owed to Us", icon: FileBarChart },
-  { key: "credit-notes", label: "Refunds", icon: Undo2 },
+  { key: "refunds", label: "Refunds", icon: Undo2 },
   { key: "settings", label: "Settings", icon: Settings2 },
 ];
 
@@ -20,7 +20,9 @@ export function InvoicingPage() {
   const [sp, setSp] = useSearchParams();
   const can = useAuthStore((s) => s.can);
   const canEdit = can("invoicing", "edit");
-  const tab = (sp.get("tab") as InvoicingTab) ?? "invoices";
+  // "credit-notes" is the old key for the Refunds tab — old links still land.
+  const rawTab = sp.get("tab");
+  const tab = ((rawTab === "credit-notes" ? "refunds" : rawTab) as InvoicingTab) ?? "invoices";
   const setTab = (t: InvoicingTab) => setSp({ tab: t });
 
   return (
@@ -58,7 +60,7 @@ export function InvoicingPage() {
 
       {tab === "ar-ageing" && <ArAgeingView />}
       {tab === "invoices" && <InvoicesView />}
-      {tab === "credit-notes" && <CreditNotesView />}
+      {tab === "refunds" && <RefundsView />}
       {tab === "settings" && <DocumentSettingsTab canEdit={canEdit} />}
     </div>
   );

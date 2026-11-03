@@ -2374,94 +2374,123 @@ async function cancelOrder({ brand, user, request_id, id, reason }) {
         "Paid orders cannot be cancelled here (use refund)",
         409,
       );
-    // Release whatever THIS order holds so the units return to available
-    // stock. Every plan reserves at placement now (Flexi Pay D8);
-    // releaseOrderReservation reads the order's own movement ledger, so
-    // legacy orders with no hold are a clean no-op.
-    {
-      const loc = await stockRepo.getDefaultLocation({ client, brand });
-      if (loc) {
-        for (const line of order.lines || []) {
-          if (!line.variant_id) continue;
-          try {
-            await stockService.releaseOrderReservation({
-              client,
-              brand,
-              variant_id: line.variant_id,
-              location_id: loc.location_id,
-              quantity: line.quantity,
-              reference_id: order.order_id,
-              user_id: user.user_id,
-              reason: "order cancelled",
-            });
-          } catch (err) {
-            logger.warn(
-              { err, order_id: id, variant_id: line.variant_id },
-              "reservation release on cancel skipped",
-            );
-          }
+    return cancelOrderInTx({
+      client,
+      brand,
+      user,
+      request_id,
+      order,
+      reason,
+      // Policy Q7: deposits held by a cancelled unpaid order (layaway
+      // abandonment sweep, manual cancel) are forfeited to Other Income —
+      // the 2400 liability cannot survive an order that no longer exists.
+      // A pending cancellation request owns the money instead (its approval
+      // posts the refund/fee split), so never forfeit under its feet.
+      forfeitDeposits: order.status !== "cancellation_requested",
+    });
+  });
+}
+
+/**
+ * The cancellation itself, in the caller's transaction. Shared by the order
+ * drawer's Cancel (unpaid orders, above) and Payments → Refund with "also
+ * cancel this order" (refund.service), which may cancel a PAID order — the
+ * refund it records in the same transaction is what settles the money.
+ *
+ * `forfeitDeposits`: move whatever the order still holds in Customer Deposits
+ * 2400 (amount_paid_ngn, which is already net of any refund) to Other Income.
+ * Off for an order whose revenue is recognised — its money is no longer a
+ * deposit.
+ */
+async function cancelOrderInTx({
+  client,
+  brand,
+  user,
+  request_id,
+  order,
+  reason,
+  forfeitDeposits = true,
+}) {
+  const id = order.order_id;
+  // Release whatever THIS order holds so the units return to available
+  // stock. Every plan reserves at placement now (Flexi Pay D8);
+  // releaseOrderReservation reads the order's own movement ledger, so
+  // legacy orders with no hold are a clean no-op.
+  {
+    const loc = await stockRepo.getDefaultLocation({ client, brand });
+    if (loc) {
+      for (const line of order.lines || []) {
+        if (!line.variant_id) continue;
+        try {
+          await stockService.releaseOrderReservation({
+            client,
+            brand,
+            variant_id: line.variant_id,
+            location_id: loc.location_id,
+            quantity: line.quantity,
+            reference_id: order.order_id,
+            user_id: user.user_id,
+            reason: "order cancelled",
+          });
+        } catch (err) {
+          logger.warn(
+            { err, order_id: id, variant_id: line.variant_id },
+            "reservation release on cancel skipped",
+          );
         }
       }
     }
-    const o = await repo.setStatus({ client, brand, id, status: "cancelled" });
-    // Stamp when — and why, when a reason is supplied (e.g. the system
-    // auto-cancel of an abandoned checkout or a superseded duplicate) — so the
-    // Orders archive and the order detail can explain the cancellation instead
-    // of showing a cancelled order with no date and no rationale.
-    const stamped = await repo.setCancellationReason({
+  }
+  const o = await repo.setStatus({ client, brand, id, status: "cancelled" });
+  // Stamp when — and why, when a reason is supplied (e.g. the system
+  // auto-cancel of an abandoned checkout or a superseded duplicate) — so the
+  // Orders archive and the order detail can explain the cancellation instead
+  // of showing a cancelled order with no date and no rationale.
+  const stamped = await repo.setCancellationReason({
+    client,
+    brand,
+    id,
+    reason: reason || null,
+  });
+  if (forfeitDeposits && money(o?.amount_paid_ngn ?? order.amount_paid_ngn ?? 0).gt(0)) {
+    const accounting = require("../accounting/accounting.service");
+    await accounting.postEntry({
       client,
       brand,
-      id,
-      reason: reason || null,
-    });
-    // Policy Q7: deposits held by a cancelled unpaid order (layaway
-    // abandonment sweep, manual cancel) are forfeited to Other Income —
-    // the 2400 liability cannot survive an order that no longer exists.
-    // A pending cancellation request owns the money instead (its approval
-    // posts the refund/fee split), so never forfeit under its feet.
-    if (
-      order.status !== "cancellation_requested" &&
-      money(order.amount_paid_ngn || 0).gt(0)
-    ) {
-      const accounting = require("../accounting/accounting.service");
-      await accounting.postEntry({
-        client,
-        brand,
-        user_id: user.user_id,
-        entry: {
-          source_type: "refund",
-          source_table: "sales_orders",
-          source_id: id,
-          reference: order.order_number,
-          description: `Deposit forfeited on cancellation — ${order.order_number}`,
-          idempotency_key: `deposit_forfeit:${id}`,
-        },
-        lines: salesPostings.buildForfeitLines({
-          amount_paid_ngn: order.amount_paid_ngn,
-          contact_id: order.contact_id,
-          reference: order.order_number,
-        }),
-      });
-    }
-    await audit({
-      business: brand,
       user_id: user.user_id,
-      action_key: "sales.order.cancel",
-      target_type: "sales_order",
-      target_id: id,
-      request_id,
-      metadata: reason ? { reason } : undefined,
+      entry: {
+        source_type: "refund",
+        source_table: "sales_orders",
+        source_id: id,
+        reference: order.order_number,
+        description: `Deposit forfeited on cancellation — ${order.order_number}`,
+        idempotency_key: `deposit_forfeit:${id}`,
+      },
+      lines: salesPostings.buildForfeitLines({
+        amount_paid_ngn: o?.amount_paid_ngn ?? order.amount_paid_ngn,
+        contact_id: order.contact_id,
+        reference: order.order_number,
+      }),
     });
-    events.emit("order.cancelled", {
-      brand,
-      order_id: id,
-      reason: reason || null,
-    });
-    // The stamped row (cancelled_at + reason) is the truthful one — `o` was
-    // read before the stamp, so returning it would hand the caller a cancelled
-    // order with no cancellation date.
-    return stamped || o;
+  }
+  await audit({
+    business: brand,
+    user_id: user.user_id,
+    action_key: "sales.order.cancel",
+    target_type: "sales_order",
+    target_id: id,
+    request_id,
+    metadata: reason ? { reason } : undefined,
   });
+  events.emit("order.cancelled", {
+    brand,
+    order_id: id,
+    reason: reason || null,
+  });
+  // The stamped row (cancelled_at + reason) is the truthful one — `o` was
+  // read before the stamp, so returning it would hand the caller a cancelled
+  // order with no cancellation date.
+  return stamped || o;
 }
 
 // Manual status move from the order drawer (V2.2 §6.2). Staff can nudge an
@@ -3596,6 +3625,7 @@ module.exports = {
   markPaid,
   recordSubscriptionCharge,
   cancelOrder, // orders are cancelled (the 'archive' equivalent), never hard-deleted
+  cancelOrderInTx,
   restoreOrder, // un-cancel from the archive: re-holds stock, refuses forfeited deposits
   setOrderStatus,
   setSpecificInstructions,

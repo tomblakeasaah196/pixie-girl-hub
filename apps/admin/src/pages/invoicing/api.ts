@@ -59,8 +59,21 @@ export const invoicePdf = (id: string) =>
 export const sendInvoice = (id: string, input: InvoiceSendInput = {}) =>
   api.post<Invoice>(`${S}/invoices/${id}/send`, input);
 
-export const recordPayment = (id: string, input: PaymentApplyInput) =>
-  api.post<Invoice>(`${S}/invoices/${id}/payments`, input);
+/**
+ * Record a payment. With a proof file this goes up as multipart so the
+ * payment and its evidence land in ONE request (and one DB commit); without
+ * one it stays the plain JSON POST it has always been.
+ */
+export const recordPayment = (id: string, input: PaymentApplyInput) => {
+  const { proof, ...fields } = input;
+  if (!proof) return api.post<Invoice>(`${S}/invoices/${id}/payments`, fields);
+  const fd = new FormData();
+  for (const [k, v] of Object.entries(fields)) {
+    if (v !== undefined && v !== null) fd.append(k, String(v));
+  }
+  fd.append("file", proof);
+  return api.postForm<Invoice>(`${S}/invoices/${id}/payments`, fd);
+};
 
 export const voidInvoice = (id: string) =>
   api.post<Invoice>(`${S}/invoices/${id}/void`);

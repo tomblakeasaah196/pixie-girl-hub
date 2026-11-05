@@ -124,6 +124,9 @@ export interface OrderPayment {
   manual_bank_name: string | null;
   manual_recorded_by: string | null;
   notes: string | null;
+  /** How many proof-of-payment files (bank slip, screenshot, PDF receipt)
+   *  are filed against this payment. */
+  proof_count?: number;
 }
 
 export interface OrderDiscount {
@@ -603,6 +606,10 @@ export interface PaymentCreateInput {
   manual_bank_name?: string;
   notes?: string;
   client_idempotency_key?: string;
+  /** Optional proof of payment. Sent as multipart alongside the fields, so
+   *  the money and its evidence commit together — see
+   *  lib/payment-proofs-api for the attach-later path. */
+  proof?: File | null;
 }
 
 // ── Flexi Pay settings (Sales → Payments tab) ───────────────

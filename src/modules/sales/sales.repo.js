@@ -907,17 +907,26 @@ async function findExistingPayment({ client, brand, payment }) {
  * lives on the contact behind their staff profile, so resolve it here (email is
  * the fallback for users without a profile, NULL for gateway-captured payments
  * that no human recorded).
+ *
+ * `proof_count` is how many proof-of-payment files (bank slip, transfer
+ * screenshot, PDF receipt) are filed against the payment, so the ledger can
+ * show the evidence badge without a request per row.
  */
 async function listPayments({ client, brand, order_id }) {
   const { rows } = await ex(client)(
-    `SELECT p.*, COALESCE(rc.display_name, ru.email) AS recorded_by_name
+    `SELECT p.*, COALESCE(rc.display_name, ru.email) AS recorded_by_name,
+            (SELECT count(*) FROM shared.documents d
+              WHERE d.reference_type = 'sales_order_payment'
+                AND d.reference_id = p.payment_id
+                AND d.business = $2
+                AND d.is_deleted = false)::int AS proof_count
        FROM ${t(brand, "sales_order_payments")} p
        LEFT JOIN shared.users ru ON ru.user_id = p.recorded_by
        LEFT JOIN shared.staff_profiles rsp ON rsp.profile_id = ru.staff_profile_id
        LEFT JOIN shared.contacts rc ON rc.contact_id = rsp.contact_id
       WHERE p.order_id = $1
       ORDER BY p.recorded_at`,
-    [order_id],
+    [order_id, brand],
   );
   return rows;
 }

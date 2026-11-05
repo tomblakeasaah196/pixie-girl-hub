@@ -151,9 +151,67 @@ const addPayment = async (req, res) =>
     data: await service.addPayment({
       ...base(req),
       id: req.params.id,
-      input: req.body,
+      // `proof` is the optional multipart file part, never a body field — the
+      // validator runs .strict() over req.body and would reject it there.
+      input: req.file ? { ...req.body, proof: req.file } : req.body,
     }),
   });
+// ── Payment proofs ───────────────────────────────────────────
+// The bank slip behind a payment: list, attach (multipart `file`), open and
+// remove. `addPayment` above also takes a `file` part, which lets staff record
+// the payment and its evidence in one tap; these routes are the "attach it
+// later" path and the only way to evidence payments taken before the feature.
+
+const listPaymentProofs = async (req, res) =>
+  res.json({
+    data: await service.listPaymentProofs({
+      brand: req.brand,
+      id: req.params.id,
+      payment_id: req.params.paymentId,
+    }),
+  });
+
+async function attachPaymentProof(req, res) {
+  if (!req.file)
+    return res.status(400).json({
+      error: {
+        code: "NO_FILE",
+        message: "Multipart field 'file' is required",
+      },
+      request_id: req.request_id,
+    });
+  res.status(201).json({
+    data: await service.attachPaymentProof({
+      ...base(req),
+      id: req.params.id,
+      payment_id: req.params.paymentId,
+      file: req.file,
+    }),
+  });
+}
+
+async function downloadPaymentProof(req, res) {
+  const { buffer, mime_type, filename } = await service.downloadPaymentProof({
+    brand: req.brand,
+    id: req.params.id,
+    payment_id: req.params.paymentId,
+    document_id: req.params.docId,
+  });
+  res.set("Content-Type", mime_type);
+  res.set("Content-Disposition", `attachment; filename="${filename}"`);
+  res.send(buffer);
+}
+
+async function removePaymentProof(req, res) {
+  await service.removePaymentProof({
+    ...base(req),
+    id: req.params.id,
+    payment_id: req.params.paymentId,
+    document_id: req.params.docId,
+  });
+  res.status(204).end();
+}
+
 const cancelOrder = async (req, res) =>
   res.json({
     data: await service.cancelOrder({
@@ -433,6 +491,10 @@ module.exports = {
   setOrderStatus,
   getStatusAutomations,
   addPayment,
+  listPaymentProofs,
+  attachPaymentProof,
+  downloadPaymentProof,
+  removePaymentProof,
   cancelOrder,
   restoreOrder,
   previewAmendment,

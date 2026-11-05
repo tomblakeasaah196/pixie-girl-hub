@@ -152,6 +152,33 @@ async function listByReference({
   return rows;
 }
 
+/**
+ * Same as listByReference, but names whoever uploaded each file. Payment
+ * proofs are shown inline next to the payment they back, where "who put this
+ * slip here" is half the value — a bank slip with no accountable uploader is
+ * not evidence. Falls back to the login email when a user has no staff
+ * profile/contact, and leaves the name NULL for a file the system generated.
+ */
+async function listByReferenceWithUploader({
+  client,
+  brand,
+  reference_type,
+  reference_id,
+}) {
+  const { rows } = await ex(client)(
+    `SELECT d.*, COALESCE(c.display_name, u.email) AS uploaded_by_name
+       FROM shared.documents d
+       LEFT JOIN shared.users u ON u.user_id = d.uploaded_by
+       LEFT JOIN shared.staff_profiles sp ON sp.profile_id = u.staff_profile_id
+       LEFT JOIN shared.contacts c ON c.contact_id = sp.contact_id
+      WHERE d.business = $1 AND d.reference_type = $2 AND d.reference_id = $3
+        AND d.is_deleted = false
+      ORDER BY d.created_at DESC`,
+    [brand, reference_type, reference_id],
+  );
+  return rows;
+}
+
 async function findAll({
   client,
   brand,
@@ -234,6 +261,7 @@ module.exports = {
   findDuplicate,
   findById,
   listByReference,
+  listByReferenceWithUploader,
   findAll,
   softDelete,
   addTags,

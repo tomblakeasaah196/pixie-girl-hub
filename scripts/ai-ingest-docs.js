@@ -54,6 +54,12 @@ const MANIFEST = [
   // the full mechanism — what moves in stock, the books, the invoice, Studio
   // and Logistics — not just the button's location.
   { file: "ORDER_AMENDMENTS.md", type: "product_description" },
+  // Proof of payment: the bank slip / transfer screenshot behind a recorded
+  // payment. Staff ask for this in the language of the dispute ("she says she
+  // paid — where's the receipt?"), so Praxis needs both the two ways to attach
+  // one (with the payment, or afterwards from the Payments card) and why a
+  // slip uploaded on the invoice also shows on the order.
+  { file: "PAYMENT_PROOFS.md", type: "product_description" },
   // Pre-order stock deduction: when the stock a pre-order is waiting on arrives,
   // the Hub draws it for paid pre-orders and reserves it for unpaid ones,
   // paid-first then oldest-first, and offers an email-only "your pre-order has

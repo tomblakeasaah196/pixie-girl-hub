@@ -427,6 +427,26 @@ Care & Accessories is on or orders are waiting) · **POS Reconciliation** ·
   bank-statement import), plus an optional note, then **Save Payment**. The
   same payment lands on the order's invoice in the same instant, so the two
   screens can never disagree on the balance.
+- *Attach the customer's proof of payment (bank slip / transfer screenshot)?*
+  Two ways, and both end up in the same place. **While recording the
+  payment:** the Record Payment form has a **Proof of payment** field —
+  **Attach proof**, pick the photo, screenshot or PDF, then **Save Payment**.
+  The money and the evidence are saved together, so a payment is never left
+  half-evidenced. **After the fact:** open the order → **Payments** card →
+  find the payment → **Add proof** on that row. This is also how you evidence
+  a payment that was recorded before the proof arrived. Photos, screenshots
+  and PDFs only, up to 25 MB each, up to 10 files per payment; iPhone HEIC
+  photos are converted so they open on any device.
+- *View a proof of payment later?* Open the order (or its invoice) →
+  **Payments** card → the payment's row shows its files. Tap a screenshot to
+  view it full-screen; a PDF downloads. Each file names the staff member who
+  uploaded it. Anyone who can view the order can open its proofs. The file is
+  also archived in **Documents** (`/documents`) under the **finance**
+  category, like every other file in the Hub.
+- *Remove a proof that was attached by mistake?* Hover (or tap) the file on the
+  payment's row → the bin icon. Needs the delete permission for the module
+  you're on. Nothing is truly erased — the file stays in the archive — it just
+  stops showing against the payment.
 - *Who accepted a payment, and when?* Every payment row in the order's
   **Payments** ledger names the staff member who recorded it — or, for an
   in-store terminal payment resolved through POS Reconciliation, who matched it
@@ -1317,7 +1337,15 @@ refunds, and a live view of who still owes us (accounts receivable ageing).
   invoice in the same instant, so the order's status, the stock, the books and
   the receipt all move together. Recording it from the order page does exactly
   the same thing — use whichever screen you're already on. Manual entry honours
-  the same Sales → **Payments** switch in both places.
+  the same Sales → **Payments** switch in both places. The form also takes an
+  optional **Proof of payment** file (the customer's bank slip or transfer
+  screenshot), saved in the same instant as the money.
+- *Attach or view a proof of payment on an invoice?* Same as the order, because
+  it is the same payment: the Record Payment form has a **Proof of payment**
+  field, and each row of the invoice's **Payments** list carries its files with
+  an **Add proof** link. On an invoice raised from a sales order the file is
+  filed against the **order's** payment, so a slip uploaded here shows on the
+  order screen too — one payment, one piece of evidence, two views of it.
 - *Apply a discount code from the invoice?* Open the invoice → **Apply a
   discount code**, in the same place you record a payment. It only appears on an
   invoice raised from a sales order, because the discount applies to the
@@ -1331,7 +1359,8 @@ refunds, and a live view of who still owes us (accounts receivable ageing).
 - *Who accepted a payment on an invoice?* Each row in the invoice's **Payments**
   list names the staff member who applied it and when, and staff-recorded rows
   also show the bank name and transaction reference. Gateway captures say so
-  rather than naming a person.
+  rather than naming a person. A row also shows how many proof-of-payment
+  files are attached, or says none are.
 - *This invoice's items changed by themselves — why?* Its order was amended
   (Sales → open the order → **Change Order**). An order-backed invoice is a
   view of its order, so it is re-issued with the new items and totals in the
@@ -2206,6 +2235,12 @@ Use this as the fast lookup. Format: **task → module (group) → link**.
   bank name; settles the order's invoice at the same moment)
 - See who accepted a payment and when → open the order → `/sales/orders/<id>` →
   Payments ledger (also on the invoice's Payments list)
+- Attach the customer's proof of payment (bank slip / screenshot / PDF) → open
+  the order → `/sales/orders/<id>` → Record Payment → Proof of payment →
+  Attach proof (or, for a payment already recorded, the Payments card → the
+  payment's row → Add proof). Same field on the invoice → Record Payment
+- View a proof of payment → open the order or its invoice → Payments card →
+  the payment's row → tap the screenshot (full-screen) or the PDF (downloads)
 - Jump from an invoice to its order (or back) → open either → click the
   order/invoice number, or View Order / View Invoice; or use the Order column
   on the Invoices list / the Invoice column on the Orders list

@@ -5,12 +5,14 @@
 "use strict";
 
 const express = require("express");
+const multer = require("multer");
 const c = require("./sales.controller");
 const v = require("./sales.validator");
 const dr = require("./delivery-review.controller");
 const vSettings = require("./payment-settings.validator");
 const timelineController = require("./timeline.controller");
 const { requirePermission } = require("../../middleware/rbac");
+const paymentProofs = require("../../shared/documents/payment-proof.service");
 // `order.stock_shortfall` is an in-process event and markPaid runs HERE (API
 // payments + gateway webhooks), so the subscriber has to be registered in the
 // web process, not only in the worker. register() is idempotent.
@@ -18,6 +20,13 @@ require("./stock-shortfall.subscribers");
 
 const router = express.Router();
 const can = (a) => requirePermission("sales", a);
+// Proof-of-payment uploads (bank slip / transfer screenshot / PDF receipt).
+// Memory storage — the bytes go straight to the Documents gateway, which
+// hashes and archives them; nothing is ever written to a temp path.
+const upload = multer({
+  storage: multer.memoryStorage(),
+  limits: { fileSize: paymentProofs.MAX_UPLOAD_BYTES },
+});
 
 // Flexi Pay settings (D2/D16) — the Sales → Payments tab. Gated at the
 // manager tier (sales.approve): the RBAC action vocabulary is a fixed
@@ -70,11 +79,39 @@ router.patch("/orders/:id", can("edit"), v.validateOrderUpdate, c.updateOrder);
 // Order timeline (F-5 / §6.23.6) — staff record + view
 router.get("/orders/:id/timeline", can("view"), timelineController.list);
 router.post("/orders/:id/timeline", can("edit"), timelineController.record);
+// Recording a payment optionally carries its proof in the same request, so
+// one tap books the money AND files the evidence (both commit together).
+// multer is a no-op on a JSON body, so the existing callers are untouched.
 router.post(
   "/orders/:id/payments",
   can("edit"),
+  upload.single("file"),
   v.validatePaymentCreate,
   c.addPayment,
+);
+
+// Proof of payment — viewable by anyone who can view the order, attachable
+// and removable with the write grants.
+router.get(
+  "/orders/:id/payments/:paymentId/proofs",
+  can("view"),
+  c.listPaymentProofs,
+);
+router.post(
+  "/orders/:id/payments/:paymentId/proofs",
+  can("edit"),
+  upload.single("file"),
+  c.attachPaymentProof,
+);
+router.get(
+  "/orders/:id/payments/:paymentId/proofs/:docId/download",
+  can("view"),
+  c.downloadPaymentProof,
+);
+router.delete(
+  "/orders/:id/payments/:paymentId/proofs/:docId",
+  can("delete"),
+  c.removePaymentProof,
 );
 router.post(
   "/orders/:id/payment-link",

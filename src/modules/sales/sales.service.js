@@ -35,6 +35,7 @@ const brandDocs = require("../../services/pdf.brand-docs");
 const { formatDate } = require("../../utils/dates");
 const docCopy = require("../../services/document-copy");
 const emailRender = require("../email_campaigns/email-render");
+const paymentProofs = require("../../shared/documents/payment-proof.service");
 const stockService = require("../stock/stock.service");
 const stockRepo = require("../stock/stock.repo");
 const serviceJobsRepo = require("../service_jobs/service-jobs.repo");
@@ -1440,6 +1441,33 @@ async function addPayment({ brand, user, request_id, id, input }) {
       },
     });
 
+    // Proof of payment (optional) — the bank slip or screenshot the customer
+    // sent, attached in the SAME commit that books the money so a payment can
+    // never end up half-evidenced. `input.proof` is a multer file set by the
+    // controller from the multipart body; it can't arrive through JSON (the
+    // validator is .strict()), which is why it is read here and not validated
+    // as an input field. A bad file fails the whole payment rather than
+    // silently dropping the evidence — staff retry without it if need be.
+    //
+    // Filed BEFORE the idempotency check below on purpose: if a staff
+    // member's first Save Payment timed out and they retry with the same
+    // bank reference and the same screenshot, the retry resolves to the
+    // payment the first attempt already wrote — and must still end up
+    // carrying the slip. store() dedupes an identical file against the
+    // same reference, so this can never pile up copies.
+    if (input.proof) {
+      await paymentProofs.attach({
+        client,
+        brand,
+        user,
+        request_id,
+        reference_type: paymentProofs.REF_ORDER_PAYMENT,
+        reference_id: paymentRow.payment_id,
+        file: input.proof,
+        title: `Proof — ${paymentRow.payment_number || "payment"}`,
+      });
+    }
+
     // P1-2: a re-delivered webhook or a retried request resolves to the same
     // (provider, provider_reference) / (order_id, client_idempotency_key) row
     // instead of inserting a duplicate (see sales.repo.addPayment). The fee/FX
@@ -1802,6 +1830,90 @@ async function addPayment({ brand, user, request_id, id, input }) {
       status: result.status,
     });
     return result;
+  });
+}
+
+// ── Payment proofs (§6.13 Documents gateway) ─────────────────
+// The bank slip / transfer screenshot behind a payment. Anyone who can view
+// the order can see and open its proofs — a salesperson chasing their own
+// order needs to confirm the customer really paid, and the record scope that
+// already decides who sees the order decides this too. Writing (attach /
+// remove) takes the heavier sales grants.
+//
+// Every entry point resolves the payment THROUGH its order, so a payment id
+// from another order (or another brand) can never be reached by guessing.
+
+/** The payment row, proved to belong to this order. */
+async function resolveOrderPayment({ brand, id, payment_id }) {
+  const order = await repo.findById({ brand, id });
+  if (!order) throw new NotFoundError("Order");
+  const payments = await repo.listPayments({ brand, order_id: id });
+  const payment = payments.find((p) => p.payment_id === payment_id);
+  if (!payment) throw new NotFoundError("Payment");
+  return { order, payment };
+}
+
+async function listPaymentProofs({ brand, id, payment_id }) {
+  await resolveOrderPayment({ brand, id, payment_id });
+  return paymentProofs.list({
+    brand,
+    reference_type: paymentProofs.REF_ORDER_PAYMENT,
+    reference_id: payment_id,
+  });
+}
+
+/**
+ * Attach a slip to a payment that was already recorded — the "I'll add it
+ * later" path, and the only way to evidence the payments that predate this
+ * feature. Deliberately NOT gated on the order's status: a cancelled or
+ * refunded order's payment history still deserves its paperwork.
+ */
+async function attachPaymentProof({
+  brand,
+  user,
+  request_id,
+  id,
+  payment_id,
+  file,
+}) {
+  const { payment } = await resolveOrderPayment({ brand, id, payment_id });
+  return paymentProofs.attach({
+    brand,
+    user,
+    request_id,
+    reference_type: paymentProofs.REF_ORDER_PAYMENT,
+    reference_id: payment_id,
+    file,
+    title: `Proof — ${payment.payment_number || "payment"}`,
+  });
+}
+
+async function downloadPaymentProof({ brand, id, payment_id, document_id }) {
+  await resolveOrderPayment({ brand, id, payment_id });
+  return paymentProofs.download({
+    brand,
+    reference_type: paymentProofs.REF_ORDER_PAYMENT,
+    reference_id: payment_id,
+    document_id,
+  });
+}
+
+async function removePaymentProof({
+  brand,
+  user,
+  request_id,
+  id,
+  payment_id,
+  document_id,
+}) {
+  await resolveOrderPayment({ brand, id, payment_id });
+  return paymentProofs.remove({
+    brand,
+    user,
+    request_id,
+    reference_type: paymentProofs.REF_ORDER_PAYMENT,
+    reference_id: payment_id,
+    document_id,
   });
 }
 
@@ -3668,6 +3780,10 @@ module.exports = {
   createOrder,
   updateOrder,
   addPayment,
+  listPaymentProofs,
+  attachPaymentProof,
+  downloadPaymentProof,
+  removePaymentProof,
   // Exported for the amendment reconciler (amendment.service): a change that
   // makes an unsettled order cheaper than what has already been paid settles
   // it, and that must run the same stock draw + order.paid fan-out a final

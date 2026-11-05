@@ -48,6 +48,11 @@ import { INVOICE_STATUS, REMINDER_STATUS, SEND_VIA_OPTIONS } from "./constants";
 import { RefundDrawer } from "./RefundDrawer";
 import { DeliveryPanel } from "./DeliveryPanel";
 import { ReceiptRow } from "./ReceiptRow";
+import {
+  PaymentProofs,
+  ProofBadge,
+  ProofPicker,
+} from "@/components/payments/PaymentProofs";
 import type { InvoiceSendInput } from "./types";
 
 const RECEIPT_PAYMENT_METHODS = [
@@ -79,6 +84,13 @@ export function InvoiceDetail({
     useInvoiceDelivery(invoiceId);
   const { data: paymentSettings } = usePaymentSettings();
   const navigate = useNavigate();
+  // Optional bank slip for the payment being recorded. It travels with the
+  // payment itself (one request, one commit) rather than being uploaded
+  // afterwards, so a saved payment is never left without its evidence.
+  const [payProof, setPayProof] = useState<File | null>(null);
+  const can = useAuthStore((st) => st.can);
+  const canAttachProof = can("invoicing", "edit");
+  const canDeleteProof = can("invoicing", "delete");
 
   const toast = useToastStore();
   const fireToast = (
@@ -240,6 +252,7 @@ export function InvoiceDetail({
       await recordPayment.mutateAsync({
         amount_applied_ngn: Number(payAmount),
         notes: payNotes || undefined,
+        proof: payProof,
         ...(isOrderBacked
           ? {
               manual_bank_transaction_id: payBankRef.trim(),
@@ -252,6 +265,7 @@ export function InvoiceDetail({
       setPayNotes("");
       setPayBankRef("");
       setPayBankName("");
+      setPayProof(null);
       fireToast(
         "Payment Recorded",
         isOrderBacked
@@ -559,6 +573,13 @@ export function InvoiceDetail({
                       data-form-type="other"
                     />
                   </Field>
+                  <Field label="Proof of payment" hint="optional">
+                    <ProofPicker
+                      file={payProof}
+                      onChange={setPayProof}
+                      onError={setPayError}
+                    />
+                  </Field>
                 </FormGrid>
                 {payError && (
                   <p className="text-[12px] text-danger mt-3">{payError}</p>
@@ -590,6 +611,7 @@ export function InvoiceDetail({
                     onClick={() => {
                       setShowPayForm(false);
                       setPayError(null);
+                      setPayProof(null);
                     }}
                   >
                     Cancel
@@ -758,7 +780,7 @@ export function InvoiceDetail({
                 <div className="space-y-2">
                   {invoice.payments.map((p) => (
                     <div
-                      key={p.invoice_payment_id}
+                      key={p.application_id}
                       className="text-[13px] p-2.5 rounded-lg bg-text-primary/[0.02]"
                     >
                       <div className="flex items-start justify-between gap-3">
@@ -768,6 +790,7 @@ export function InvoiceDetail({
                             {p.payment_path === "staff_recorded" && (
                               <Pill tone="info">Staff recorded</Pill>
                             )}
+                            <ProofBadge count={p.proof_count} />
                           </div>
                           {p.payment_method && (
                             <div className="text-[11px] text-text-faint capitalize">
@@ -819,6 +842,18 @@ export function InvoiceDetail({
                           {p.notes}
                         </div>
                       )}
+                      {/* The slip behind this payment — attach one now if it
+                          was recorded without, open it any time after. */}
+                      <PaymentProofs
+                        scope={{
+                          kind: "invoice",
+                          invoiceId: invoice.invoice_id,
+                          applicationId: p.application_id,
+                        }}
+                        count={p.proof_count}
+                        canAttach={canAttachProof}
+                        canDelete={canDeleteProof}
+                      />
                     </div>
                   ))}
                 </div>

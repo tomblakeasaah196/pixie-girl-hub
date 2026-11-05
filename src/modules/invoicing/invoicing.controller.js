@@ -56,9 +56,66 @@ const recordPayment = async (req, res) =>
     data: await service.recordPayment({
       ...base(req),
       id: req.params.id,
-      input: req.body,
+      // `proof` is the optional multipart file part, never a body field — the
+      // validator runs .strict() over req.body and would reject it there.
+      input: req.file ? { ...req.body, proof: req.file } : req.body,
     }),
   });
+
+// ── Payment proofs ───────────────────────────────────────────
+// Addressed by the application id the payments ledger renders
+// (`application_id`). Recording a payment can carry its proof in the same
+// request; these are the attach-later / view-any-time routes.
+
+const listPaymentProofs = async (req, res) =>
+  res.json({
+    data: await service.listPaymentProofs({
+      brand: req.brand,
+      id: req.params.id,
+      application_id: req.params.applicationId,
+    }),
+  });
+
+async function attachPaymentProof(req, res) {
+  if (!req.file)
+    return res.status(400).json({
+      error: {
+        code: "NO_FILE",
+        message: "Multipart field 'file' is required",
+      },
+      request_id: req.request_id,
+    });
+  res.status(201).json({
+    data: await service.attachPaymentProof({
+      ...base(req),
+      id: req.params.id,
+      application_id: req.params.applicationId,
+      file: req.file,
+    }),
+  });
+}
+
+async function downloadPaymentProof(req, res) {
+  const { buffer, mime_type, filename } = await service.downloadPaymentProof({
+    brand: req.brand,
+    id: req.params.id,
+    application_id: req.params.applicationId,
+    document_id: req.params.docId,
+  });
+  res.set("Content-Type", mime_type);
+  res.set("Content-Disposition", `attachment; filename="${filename}"`);
+  res.send(buffer);
+}
+
+async function removePaymentProof(req, res) {
+  await service.removePaymentProof({
+    ...base(req),
+    id: req.params.id,
+    application_id: req.params.applicationId,
+    document_id: req.params.docId,
+  });
+  res.status(204).end();
+}
 const voidInvoice = async (req, res) =>
   res.json({
     data: await service.voidInvoice({ ...base(req), id: req.params.id }),
@@ -244,6 +301,10 @@ module.exports = {
   createInvoice,
   sendInvoice,
   recordPayment,
+  listPaymentProofs,
+  attachPaymentProof,
+  downloadPaymentProof,
+  removePaymentProof,
   voidInvoice,
   invoicePdf,
   getDelivery,

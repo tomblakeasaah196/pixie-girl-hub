@@ -100,7 +100,11 @@ export interface InvoiceLine {
 }
 
 export interface InvoicePayment {
-  invoice_payment_id: string;
+  /** The row's real primary key (invoice_payments.application_id) — this is
+   *  what the proof-of-payment routes address a payment by. (It used to be
+   *  declared here as `invoice_payment_id`, a name the API has never sent;
+   *  the ledger's React key was `undefined` on every row as a result.) */
+  application_id: string;
   invoice_id: string;
   sales_order_payment_id: string | null;
   amount_applied_ngn: string;
@@ -116,6 +120,8 @@ export interface InvoicePayment {
   payment_path: "gateway" | "staff_recorded" | "pay_on_delivery" | null;
   manual_bank_name: string | null;
   manual_bank_transaction_id: string | null;
+  /** How many proof-of-payment files are filed against this payment. */
+  proof_count?: number;
 }
 
 export interface Invoice {
@@ -394,6 +400,10 @@ export interface PaymentApplyInput {
   amount_applied_ngn: number;
   sales_order_payment_id?: string;
   notes?: string;
+  /** Optional proof of payment (bank slip / screenshot / PDF). Sent as
+   *  multipart alongside the fields, so the money and its evidence commit
+   *  together — see lib/payment-proofs-api for the attach-later path. */
+  proof?: File | null;
   /** Required when the invoice bills a sales order — the payment is recorded
    *  against that order (and mirrored back here) rather than applied here. */
   manual_bank_transaction_id?: string;

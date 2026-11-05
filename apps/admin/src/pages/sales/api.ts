@@ -95,8 +95,22 @@ export const createOrder = (input: OrderCreateInput) =>
 export const updateOrder = (id: string, input: Record<string, unknown>) =>
   api.patch<SalesOrder>(`${S}/orders/${id}`, input);
 
-export const addPayment = (orderId: string, input: PaymentCreateInput) =>
-  api.post<SalesOrder>(`${S}/orders/${orderId}/payments`, input);
+/**
+ * Record a payment on an order. With a proof file this goes up as multipart
+ * so the payment and its evidence land in ONE request (and one DB commit);
+ * without one it stays the plain JSON POST it has always been.
+ */
+export const addPayment = (orderId: string, input: PaymentCreateInput) => {
+  const { proof, ...fields } = input;
+  if (!proof)
+    return api.post<SalesOrder>(`${S}/orders/${orderId}/payments`, fields);
+  const fd = new FormData();
+  for (const [k, v] of Object.entries(fields)) {
+    if (v !== undefined && v !== null) fd.append(k, String(v));
+  }
+  fd.append("file", proof);
+  return api.postForm<SalesOrder>(`${S}/orders/${orderId}/payments`, fd);
+};
 
 export const createPaymentLink = (
   orderId: string,

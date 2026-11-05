@@ -8,6 +8,7 @@
 "use strict";
 
 const repo = require("./invoicing.repo");
+const paymentProofs = require("../../shared/documents/payment-proof.service");
 const events = require("./invoicing.events");
 const accounting = require("../accounting/accounting.service");
 const { audit } = require("../../middleware/audit");
@@ -990,6 +991,11 @@ async function recordPayment({ brand, user, request_id, id, input }) {
           input.notes ||
           `Recorded from invoice ${existing.invoice_number}`,
         client_idempotency_key: `manual:${existing.order_id}:${ref}`,
+        // Optional bank slip, recorded in the same commit as the money. An
+        // order-backed invoice applies its payment THROUGH the order, so the
+        // proof hangs off the sales order payment — upload it here and the
+        // order screen shows the very same file.
+        proof: input.proof,
       },
     });
     return repo.findById({ brand, id });
@@ -1024,6 +1030,27 @@ async function recordPayment({ brand, user, request_id, id, input }) {
         notes: input.notes,
       },
     });
+
+    // Optional proof of payment, filed in the same commit that books the
+    // money. Where it hangs depends on what the money actually is: a payment
+    // mirrored from a sales order keeps its evidence on that order payment
+    // (one file, visible from both screens); a standalone invoice has no
+    // order behind it, so the application row IS the money row.
+    if (input.proof) {
+      await paymentProofs.attach({
+        client,
+        brand,
+        user,
+        request_id,
+        reference_type: input.sales_order_payment_id
+          ? paymentProofs.REF_ORDER_PAYMENT
+          : paymentProofs.REF_INVOICE_PAYMENT,
+        reference_id:
+          input.sales_order_payment_id || application.application_id,
+        file: input.proof,
+        title: `Proof — ${inv.invoice_number}`,
+      });
+    }
 
     // GL (policy Q1): a standalone invoice settles DR cash (+ DR WHT
     // receivable for the customer-withheld share, pro-rated like the
@@ -1112,6 +1139,105 @@ async function recordPayment({ brand, user, request_id, id, input }) {
     return repo.findById({ client, brand, id });
   });
 }
+// ── Payment proofs (§6.13 Documents gateway) ─────────────────
+// The bank slip / transfer screenshot behind a payment on this invoice.
+// Addressed by the APPLICATION id the payments ledger already renders, which
+// is then resolved to wherever the evidence really lives — see
+// shared/documents/payment-proof.service for why that is the order payment
+// whenever there is one.
+
+/**
+ * Resolve an invoice payment application to the reference its proofs hang
+ * off. Throws if the application doesn't belong to this invoice.
+ */
+async function resolveInvoicePaymentRef({ brand, id, application_id }) {
+  const inv = await repo.findById({ brand, id });
+  if (!inv) throw new NotFoundError("Invoice");
+  const application = await repo.findPaymentApplication({
+    brand,
+    invoice_id: id,
+    application_id,
+  });
+  if (!application) throw new NotFoundError("Payment");
+  return {
+    invoice: inv,
+    application,
+    reference_type: application.sales_order_payment_id
+      ? paymentProofs.REF_ORDER_PAYMENT
+      : paymentProofs.REF_INVOICE_PAYMENT,
+    reference_id:
+      application.sales_order_payment_id || application.application_id,
+  };
+}
+
+async function listPaymentProofs({ brand, id, application_id }) {
+  const ref = await resolveInvoicePaymentRef({ brand, id, application_id });
+  return paymentProofs.list({
+    brand,
+    reference_type: ref.reference_type,
+    reference_id: ref.reference_id,
+  });
+}
+
+/**
+ * Attach a slip to a payment already recorded on this invoice — the "I'll add
+ * it later" path, and the only way to evidence payments taken before this
+ * feature existed.
+ */
+async function attachPaymentProof({
+  brand,
+  user,
+  request_id,
+  id,
+  application_id,
+  file,
+}) {
+  const ref = await resolveInvoicePaymentRef({ brand, id, application_id });
+  return paymentProofs.attach({
+    brand,
+    user,
+    request_id,
+    reference_type: ref.reference_type,
+    reference_id: ref.reference_id,
+    file,
+    title: `Proof — ${ref.invoice.invoice_number}`,
+  });
+}
+
+async function downloadPaymentProof({
+  brand,
+  id,
+  application_id,
+  document_id,
+}) {
+  const ref = await resolveInvoicePaymentRef({ brand, id, application_id });
+  return paymentProofs.download({
+    brand,
+    reference_type: ref.reference_type,
+    reference_id: ref.reference_id,
+    document_id,
+  });
+}
+
+async function removePaymentProof({
+  brand,
+  user,
+  request_id,
+  id,
+  application_id,
+  document_id,
+}) {
+  const ref = await resolveInvoicePaymentRef({ brand, id, application_id });
+  return paymentProofs.remove({
+    brand,
+    user,
+    request_id,
+    reference_type: ref.reference_type,
+    reference_id: ref.reference_id,
+    document_id,
+  });
+}
+
 async function voidInvoice({ brand, user, request_id, id }) {
   const inv = await repo.findById({ brand, id });
   if (!inv) throw new NotFoundError("Invoice");
@@ -2042,6 +2168,10 @@ module.exports = {
   findByOrderId,
   send,
   recordPayment,
+  listPaymentProofs,
+  attachPaymentProof,
+  downloadPaymentProof,
+  removePaymentProof,
   voidInvoice,
   listCreditNotes,
   getCreditNote,

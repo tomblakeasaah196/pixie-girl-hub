@@ -6,15 +6,23 @@
 "use strict";
 
 const express = require("express");
+const multer = require("multer");
 const controller = require("./invoicing.controller");
 const validator = require("./invoicing.validator");
 const { requirePermission } = require("../../middleware/rbac");
+const paymentProofs = require("../../shared/documents/payment-proof.service");
 
 // Side-effect: register the sales.order.paid → auto-invoice subscriber.
 require("./invoicing.subscribers");
 
 const router = express.Router();
 const can = (action) => requirePermission("invoicing", action);
+// Proof-of-payment uploads (bank slip / transfer screenshot / PDF receipt).
+// Memory storage — the bytes go straight to the Documents gateway.
+const upload = multer({
+  storage: multer.memoryStorage(),
+  limits: { fileSize: paymentProofs.MAX_UPLOAD_BYTES },
+});
 
 // Settings tab — editable copy for invoice/receipt PDFs + their mail (per brand).
 router.get("/settings", can("view"), controller.getDocumentSettings);
@@ -40,11 +48,39 @@ router.post(
   validator.validateInvoiceSend,
   controller.sendInvoice,
 );
+// Recording a payment optionally carries its proof in the same request, so
+// one tap books the money AND files the evidence (both commit together).
+// multer is a no-op on a JSON body, so existing callers are untouched.
 router.post(
   "/invoices/:id/payments",
   can("edit"),
+  upload.single("file"),
   validator.validatePaymentApply,
   controller.recordPayment,
+);
+
+// Proof of payment — viewable by anyone who can view the invoice, attachable
+// and removable with the write grants.
+router.get(
+  "/invoices/:id/payments/:applicationId/proofs",
+  can("view"),
+  controller.listPaymentProofs,
+);
+router.post(
+  "/invoices/:id/payments/:applicationId/proofs",
+  can("edit"),
+  upload.single("file"),
+  controller.attachPaymentProof,
+);
+router.get(
+  "/invoices/:id/payments/:applicationId/proofs/:docId/download",
+  can("view"),
+  controller.downloadPaymentProof,
+);
+router.delete(
+  "/invoices/:id/payments/:applicationId/proofs/:docId",
+  can("delete"),
+  controller.removePaymentProof,
 );
 router.post("/invoices/:id/void", can("delete"), controller.voidInvoice);
 router.get("/invoices/:id/receipts", can("view"), controller.listReceipts);

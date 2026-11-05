@@ -133,7 +133,19 @@ async function findById({ client, brand, id }) {
     `SELECT ip.*, COALESCE(ac.display_name, au.email) AS applied_by_name,
             sop.payment_number, sop.method AS payment_method,
             sop.payment_path, sop.manual_bank_name,
-            sop.manual_bank_transaction_id
+            sop.manual_bank_transaction_id,
+            -- Proof of payment hangs off the MONEY row: the sales order
+            -- payment when there is one (so the slip uploaded here is the
+            -- same slip the order screen shows), else this application row
+            -- (standalone invoices, which have no order behind them).
+            (SELECT count(*) FROM shared.documents d
+              WHERE d.is_deleted = false
+                AND d.business = $2
+                AND ((d.reference_type = 'sales_order_payment'
+                      AND d.reference_id = ip.sales_order_payment_id)
+                  OR (ip.sales_order_payment_id IS NULL
+                      AND d.reference_type = 'invoice_payment'
+                      AND d.reference_id = ip.application_id)))::int AS proof_count
        FROM ${t(brand, "invoice_payments")} ip
        LEFT JOIN shared.users au ON au.user_id = ip.applied_by
        LEFT JOIN shared.staff_profiles asp ON asp.profile_id = au.staff_profile_id
@@ -142,7 +154,7 @@ async function findById({ client, brand, id }) {
               ON sop.payment_id = ip.sales_order_payment_id
       WHERE ip.invoice_id = $1
       ORDER BY ip.applied_at`,
-    [id],
+    [id, brand],
   );
   return { ...rows[0], lines, payments };
 }
@@ -352,6 +364,26 @@ async function applyPayment({ client, brand, payment }) {
     ],
   );
   return rows[0];
+}
+
+/**
+ * One payment application on one invoice. Scoped to the invoice on purpose:
+ * the proof routes take both ids, and resolving the application THROUGH its
+ * invoice is what stops an application id from another invoice (or another
+ * customer) being reached by guessing.
+ */
+async function findPaymentApplication({
+  client,
+  brand,
+  invoice_id,
+  application_id,
+}) {
+  const { rows } = await ex(client)(
+    `SELECT * FROM ${t(brand, "invoice_payments")}
+      WHERE application_id = $1 AND invoice_id = $2`,
+    [application_id, invoice_id],
+  );
+  return rows[0] || null;
 }
 
 // ── Credit notes (+ lines) ───────────────────────────────
@@ -662,6 +694,7 @@ module.exports = {
   setStatus,
   markFirstViewed,
   applyPayment,
+  findPaymentApplication,
   createCreditNote,
   insertCreditNoteLine,
   findCreditNoteById,

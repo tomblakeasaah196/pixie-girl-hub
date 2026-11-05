@@ -84,6 +84,11 @@ import { generateReceipt } from "./api";
 import type { OrderServiceJob, RestoreShortLine } from "./api";
 import { ChangeOrderModal } from "./ChangeOrderModal";
 import { OrderRefundsCard } from "./OrderRefundsCard";
+import {
+  PaymentProofs,
+  ProofBadge,
+  ProofPicker,
+} from "@/components/payments/PaymentProofs";
 import { RefundDrawer } from "@/pages/invoicing/RefundDrawer";
 import { useToastStore } from "@/components/notifications/NotificationToast";
 import { toastReport } from "@/lib/error-report";
@@ -333,6 +338,11 @@ export function OrderDetailPage() {
   // server-side and stay on the ledger below for good. Recording here also
   // settles the order's invoice in the same commit, so both screens agree.
   const canEditSales = useAuthStore((s) => s.can)("sales", "edit");
+  const canDeleteSales = useAuthStore((s) => s.can)("sales", "delete");
+  // Optional bank slip for the payment being recorded. It travels with the
+  // payment itself (one request, one commit) rather than being uploaded
+  // afterwards, so a saved payment is never left without its evidence.
+  const [payProof, setPayProof] = useState<File | null>(null);
   // Refund (Payments → Refund): money already sent back to the customer.
   // Offered once something has been paid on the order's invoice.
   const canRefundPerm = useAuthStore((s) => s.can)("invoicing", "approve");
@@ -416,12 +426,14 @@ export function OrderDetailPage() {
         manual_bank_name: payBankName.trim(),
         notes: payNotes.trim() || undefined,
         client_idempotency_key: `manual:${orderId}:${payBankRef.trim()}`,
+        proof: payProof,
       });
       setShowPayForm(false);
       setPayAmount("");
       setPayBankRef("");
       setPayBankName("");
       setPayNotes("");
+      setPayProof(null);
       fireToast(
         "Payment Recorded",
         `${money(amount)} accepted on ${order.order_number} — logged under your name, and the invoice is updated too.`,
@@ -1648,6 +1660,13 @@ export function OrderDetailPage() {
                               placeholder="Payment note"
                             />
                           </Field>
+                          <Field label="Proof of payment" hint="optional">
+                            <ProofPicker
+                              file={payProof}
+                              onChange={setPayProof}
+                              onError={setPayError}
+                            />
+                          </Field>
                         </FormGrid>
                         {payError && (
                           <p className="text-[12px] text-danger mt-3">
@@ -1679,6 +1698,7 @@ export function OrderDetailPage() {
                             onClick={() => {
                               setShowPayForm(false);
                               setPayError(null);
+                              setPayProof(null);
                             }}
                           >
                             Cancel
@@ -1723,6 +1743,7 @@ export function OrderDetailPage() {
                                   {p.payment_path === "staff_recorded" && (
                                     <Pill tone="info">Staff recorded</Pill>
                                   )}
+                                  <ProofBadge count={p.proof_count} />
                                 </div>
                                 <div className="text-[11px] text-text-faint capitalize">
                                   {p.method.replace(/_/g, " ")}
@@ -1775,6 +1796,19 @@ export function OrderDetailPage() {
                                 {p.notes}
                               </div>
                             )}
+                            {/* The slip behind this payment — attach one now
+                                if it was recorded without, open it any time
+                                after. */}
+                            <PaymentProofs
+                              scope={{
+                                kind: "order",
+                                orderId: order.order_id,
+                                paymentId: p.payment_id,
+                              }}
+                              count={p.proof_count}
+                              canAttach={canEditSales}
+                              canDelete={canDeleteSales}
+                            />
                           </div>
                         ))}
                       </div>

@@ -7388,10 +7388,190 @@ paths:
               schema: { type: string, format: uuid },
             },
           ],
+        requestBody:
+          {
+            required: false,
+            description: "JSON as usual, OR multipart/form-data with the same
+              fields plus an optional `file` — the customer's proof of payment
+              (bank slip / screenshot / PDF), filed against the new payment in
+              the same commit that books the money.",
+            content:
+              {
+                application/json: { schema: { type: object } },
+                multipart/form-data:
+                  {
+                    schema:
+                      {
+                        type: object,
+                        properties: { file: { type: string, format: binary } },
+                      },
+                  },
+              },
+          },
         x-required-permission: "sales.edit",
         x-entity-scope: brand,
         x-is-write: true,
         responses: { "201": { description: Recorded } },
+      }
+  /sales/orders/{id}/payments/{paymentId}/proofs:
+    get:
+      {
+        summary: Proofs of payment filed against this payment,
+        description: "The bank slip / transfer screenshot / PDF receipt behind the
+          payment. Visible to anyone who can view the order.",
+        tags: [sales],
+        parameters:
+          [
+            { $ref: "#/components/parameters/BrandContext" },
+            {
+              name: id,
+              in: path,
+              required: true,
+              schema: { type: string, format: uuid },
+            },
+            {
+              name: paymentId,
+              in: path,
+              required: true,
+              schema: { type: string, format: uuid },
+            },
+          ],
+        x-required-permission: "sales.view",
+        x-entity-scope: brand,
+        x-is-write: false,
+        responses:
+          {
+            "200": { description: "Proofs, newest first, each naming its uploader" },
+            "404": { description: "No such payment on this record" },
+          },
+      }
+    post:
+      {
+        summary: Attach a proof of payment,
+        description: "multipart/form-data — file (JPEG/PNG/WebP/HEIC or PDF, max
+          25 MB, max 10 per payment). Stored through the Documents gateway as
+          document_type payment_proof. Use this to evidence a payment that was
+          already recorded; to send the slip WITH the payment, post the file on
+          the record-payment endpoint instead.",
+        tags: [sales],
+        parameters:
+          [
+            { $ref: "#/components/parameters/BrandContext" },
+            {
+              name: id,
+              in: path,
+              required: true,
+              schema: { type: string, format: uuid },
+            },
+            {
+              name: paymentId,
+              in: path,
+              required: true,
+              schema: { type: string, format: uuid },
+            },
+          ],
+        requestBody:
+          {
+            required: true,
+            content:
+              {
+                multipart/form-data:
+                  {
+                    schema:
+                      {
+                        type: object,
+                        required: [file],
+                        properties: { file: { type: string, format: binary } },
+                      },
+                  },
+              },
+          },
+        x-required-permission: "sales.edit",
+        x-entity-scope: brand,
+        x-is-write: true,
+        responses:
+          {
+            "201": { description: Attached },
+            "409": { description: "This payment already holds the maximum number of proofs" },
+            "415": { description: "Not a photo, screenshot or PDF" },
+          },
+      }
+  /sales/orders/{id}/payments/{paymentId}/proofs/{docId}/download:
+    get:
+      {
+        summary: Download one proof of payment,
+        description: "Streams the bytes with a Content-Disposition filename. The
+          document must hang off THIS payment — a foreign id reads as 404, never
+          403, so probing tells the caller nothing.",
+        tags: [sales],
+        parameters:
+          [
+            { $ref: "#/components/parameters/BrandContext" },
+            {
+              name: id,
+              in: path,
+              required: true,
+              schema: { type: string, format: uuid },
+            },
+            {
+              name: paymentId,
+              in: path,
+              required: true,
+              schema: { type: string, format: uuid },
+            },
+            {
+              name: docId,
+              in: path,
+              required: true,
+              schema: { type: string, format: uuid },
+            },
+          ],
+        x-required-permission: "sales.view",
+        x-entity-scope: brand,
+        x-is-write: false,
+        responses:
+          {
+            "200": { description: The file },
+            "404": { description: "No such proof on this payment" },
+          },
+      }
+  /sales/orders/{id}/payments/{paymentId}/proofs/{docId}:
+    delete:
+      {
+        summary: Remove a proof of payment,
+        description: "Soft delete — shared.documents is an archive, so the file
+          stays, it just stops showing against the payment.",
+        tags: [sales],
+        parameters:
+          [
+            { $ref: "#/components/parameters/BrandContext" },
+            {
+              name: id,
+              in: path,
+              required: true,
+              schema: { type: string, format: uuid },
+            },
+            {
+              name: paymentId,
+              in: path,
+              required: true,
+              schema: { type: string, format: uuid },
+            },
+            {
+              name: docId,
+              in: path,
+              required: true,
+              schema: { type: string, format: uuid },
+            },
+          ],
+        x-required-permission: "sales.delete",
+        x-entity-scope: brand,
+        x-is-write: true,
+        responses:
+          {
+            "204": { description: Removed },
+            "404": { description: "No such proof on this payment" },
+          },
       }
   /sales/orders/{id}/cancel:
     post:
@@ -7906,10 +8086,190 @@ paths:
               schema: { type: string, format: uuid },
             },
           ],
+        requestBody:
+          {
+            required: false,
+            description: "JSON as usual, OR multipart/form-data with the same
+              fields plus an optional `file` — the customer's proof of payment
+              (bank slip / screenshot / PDF), filed in the same commit that
+              books the money.",
+            content:
+              {
+                application/json: { schema: { type: object } },
+                multipart/form-data:
+                  {
+                    schema:
+                      {
+                        type: object,
+                        properties: { file: { type: string, format: binary } },
+                      },
+                  },
+              },
+          },
         x-required-permission: "invoicing.edit",
         x-entity-scope: brand,
         x-is-write: true,
         responses: { "201": { description: Recorded } },
+      }
+  /invoicing/invoices/{id}/payments/{applicationId}/proofs:
+    get:
+      {
+        summary: Proofs of payment filed against this payment,
+        description: "The bank slip / transfer screenshot / PDF receipt behind the
+          payment. Addressed by the invoice_payments.application_id the payments ledger renders. On an order-backed invoice the proof hangs off the ORDER's payment, so the same file shows on both screens.",
+        tags: [invoicing],
+        parameters:
+          [
+            { $ref: "#/components/parameters/BrandContext" },
+            {
+              name: id,
+              in: path,
+              required: true,
+              schema: { type: string, format: uuid },
+            },
+            {
+              name: applicationId,
+              in: path,
+              required: true,
+              schema: { type: string, format: uuid },
+            },
+          ],
+        x-required-permission: "invoicing.view",
+        x-entity-scope: brand,
+        x-is-write: false,
+        responses:
+          {
+            "200": { description: "Proofs, newest first, each naming its uploader" },
+            "404": { description: "No such payment on this record" },
+          },
+      }
+    post:
+      {
+        summary: Attach a proof of payment,
+        description: "multipart/form-data — file (JPEG/PNG/WebP/HEIC or PDF, max
+          25 MB, max 10 per payment). Stored through the Documents gateway as
+          document_type payment_proof. Use this to evidence a payment that was
+          already recorded; to send the slip WITH the payment, post the file on
+          the record-payment endpoint instead.",
+        tags: [invoicing],
+        parameters:
+          [
+            { $ref: "#/components/parameters/BrandContext" },
+            {
+              name: id,
+              in: path,
+              required: true,
+              schema: { type: string, format: uuid },
+            },
+            {
+              name: applicationId,
+              in: path,
+              required: true,
+              schema: { type: string, format: uuid },
+            },
+          ],
+        requestBody:
+          {
+            required: true,
+            content:
+              {
+                multipart/form-data:
+                  {
+                    schema:
+                      {
+                        type: object,
+                        required: [file],
+                        properties: { file: { type: string, format: binary } },
+                      },
+                  },
+              },
+          },
+        x-required-permission: "invoicing.edit",
+        x-entity-scope: brand,
+        x-is-write: true,
+        responses:
+          {
+            "201": { description: Attached },
+            "409": { description: "This payment already holds the maximum number of proofs" },
+            "415": { description: "Not a photo, screenshot or PDF" },
+          },
+      }
+  /invoicing/invoices/{id}/payments/{applicationId}/proofs/{docId}/download:
+    get:
+      {
+        summary: Download one proof of payment,
+        description: "Streams the bytes with a Content-Disposition filename. The
+          document must hang off THIS payment — a foreign id reads as 404, never
+          403, so probing tells the caller nothing.",
+        tags: [invoicing],
+        parameters:
+          [
+            { $ref: "#/components/parameters/BrandContext" },
+            {
+              name: id,
+              in: path,
+              required: true,
+              schema: { type: string, format: uuid },
+            },
+            {
+              name: applicationId,
+              in: path,
+              required: true,
+              schema: { type: string, format: uuid },
+            },
+            {
+              name: docId,
+              in: path,
+              required: true,
+              schema: { type: string, format: uuid },
+            },
+          ],
+        x-required-permission: "invoicing.view",
+        x-entity-scope: brand,
+        x-is-write: false,
+        responses:
+          {
+            "200": { description: The file },
+            "404": { description: "No such proof on this payment" },
+          },
+      }
+  /invoicing/invoices/{id}/payments/{applicationId}/proofs/{docId}:
+    delete:
+      {
+        summary: Remove a proof of payment,
+        description: "Soft delete — shared.documents is an archive, so the file
+          stays, it just stops showing against the payment.",
+        tags: [invoicing],
+        parameters:
+          [
+            { $ref: "#/components/parameters/BrandContext" },
+            {
+              name: id,
+              in: path,
+              required: true,
+              schema: { type: string, format: uuid },
+            },
+            {
+              name: applicationId,
+              in: path,
+              required: true,
+              schema: { type: string, format: uuid },
+            },
+            {
+              name: docId,
+              in: path,
+              required: true,
+              schema: { type: string, format: uuid },
+            },
+          ],
+        x-required-permission: "invoicing.delete",
+        x-entity-scope: brand,
+        x-is-write: true,
+        responses:
+          {
+            "204": { description: Removed },
+            "404": { description: "No such proof on this payment" },
+          },
       }
   /invoicing/invoices/{id}/void:
     post:

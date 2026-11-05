@@ -52,6 +52,7 @@ function extFor(filename, mime) {
 const CATEGORY_BY_TYPE = {
   invoice: "finance",
   receipt: "finance",
+  payment_proof: "finance",
   settlement: "finance",
   intercompany_invoice: "finance",
   payslip: "hr",

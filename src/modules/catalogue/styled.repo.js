@@ -123,6 +123,14 @@ async function list({
     where.push(`s.category_id = $${i++}`);
     params.push(filters.category_id);
   }
+  // Website visibility. 'hidden' = the "sold but not on the website" state:
+  // LIVE (sellable by staff) with the storefront flag off. Draft/archived rows
+  // also carry visible=false but are not "hidden", they're simply not live.
+  if (filters.website === "hidden") {
+    where.push("s.status = 'live' AND s.is_visible_storefront = false");
+  } else if (filters.website === "visible") {
+    where.push("s.is_visible_storefront = true");
+  }
   if (filters.q) {
     where.push(
       `(s.name ILIKE $${i} OR s.styled_code ILIKE $${i} OR s.slug ILIKE $${i})`,
@@ -273,6 +281,23 @@ async function setStatus({ client, brand, id, status, fields = {} }) {
     `UPDATE ${t(brand, "styled_products")} SET ${sets.join(", ")}
       WHERE styled_id = $1 AND is_deleted = false RETURNING *`,
     params,
+  );
+  return rows[0] || null;
+}
+
+/**
+ * Flip ONLY the storefront flag on a LIVE styled product. The `status = 'live'`
+ * guard is load-bearing: draft/archived rows are never "on the website" and
+ * must not be flipped visible by a stray call. Returns null when the row is
+ * missing, deleted, or not live.
+ */
+async function setWebsiteVisibility({ client, brand, id, visible }) {
+  const { rows } = await ex(client)(
+    `UPDATE ${t(brand, "styled_products")}
+        SET is_visible_storefront = $2
+      WHERE styled_id = $1 AND is_deleted = false AND status = 'live'
+      RETURNING *`,
+    [id, visible],
   );
   return rows[0] || null;
 }
@@ -465,6 +490,7 @@ module.exports = {
   create,
   update,
   setStatus,
+  setWebsiteVisibility,
   softDelete,
   listTrashed,
   getTrashedById,

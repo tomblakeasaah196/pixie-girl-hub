@@ -321,6 +321,15 @@ router.post(
   styledV.validateUnpublish,
   styled.unpublish,
 );
+// "Show on website" switch for a LIVE product: hide it from the public
+// storefront while staff keep selling it (Quick Sale, orders, order links…).
+// Same `approve` gate as publish/unpublish — it changes what the public sees.
+router.post(
+  "/styled-products/:id/website-visibility",
+  can("approve"),
+  styledV.validateWebsiteVisibility,
+  styled.setWebsiteVisibility,
+);
 router.delete("/styled-products/:id", can("delete"), styled.remove);
 
 // Per-product Trash bin — soft-deleted colours + variants (with purge dates).

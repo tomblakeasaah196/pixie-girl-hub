@@ -1446,7 +1446,16 @@ async function resolveStyledLine({ brand, item }) {
   const v = variants.find(
     (x) => x.styled_variant_id === item.styled_variant_id,
   );
-  if (!v || !styled || styled.is_deleted || styled.status !== "live")
+  // `is_visible_storefront` = the "Show on website" switch. A product hidden
+  // from the site after it entered a bag can't be checked out publicly (staff
+  // order links resolve through smartcomm, which keeps selling it).
+  if (
+    !v ||
+    !styled ||
+    styled.is_deleted ||
+    styled.status !== "live" ||
+    !styled.is_visible_storefront
+  )
     throw new AppError(
       "STYLED_VARIANT_UNAVAILABLE",
       "One of your items is no longer available. Please remove it and try again.",
@@ -1532,6 +1541,15 @@ async function resolveStorefrontBundle({ brand, bundle_id, copies }) {
     .getBundle({ brand, id: bundle_id })
     .catch(() => null);
   if (!bundle || !bundle.is_active)
+    throw new AppError(
+      "BUNDLE_UNAVAILABLE",
+      "This bundle is no longer available. Please remove it and try again.",
+      409,
+    );
+  // A bundle that includes a product staff have hidden from the website can't
+  // be bought publicly — it would sell that product (see
+  // storefront.repo.bundleHasHiddenComponentSql).
+  if (await repo.bundleHasHiddenComponent({ brand, bundle_id }))
     throw new AppError(
       "BUNDLE_UNAVAILABLE",
       "This bundle is no longer available. Please remove it and try again.",
@@ -2232,7 +2250,20 @@ async function priceCartItems({ brand, items }) {
         ? money(resolved.unit_price_ngn)
         : money(ci.unit_price_ngn || 0);
       if (resolved) pair = resolved.usd_pair;
+      // Same contract as the generic branch below: a line that no longer
+      // resolves (e.g. the product was hidden from the website while it sat in
+      // the bag) keeps its snapshot for display but is flagged so the UI blocks
+      // the purchase — checkout refuses it anyway.
+      else unavailable = true;
     } else if (ci.bundle_id) {
+      // A bundle that now includes a hidden-from-website product is blocked
+      // the same way (checkout refuses it).
+      if (
+        await repo
+          .bundleHasHiddenComponent({ brand, bundle_id: ci.bundle_id })
+          .catch(() => false)
+      )
+        unavailable = true;
       // Bundle: the decorated effective price (matches what checkout charges).
       const b = await bundleService
         .getBundle({ brand, id: ci.bundle_id })

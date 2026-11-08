@@ -12,6 +12,10 @@
  * gate every other publish-style endpoint uses: storefront_studio, social,
  * email_campaigns, retail_partners). AI may create a draft but never
  * publishes (P0-8).
+ *
+ * Website visibility is a SEPARATE switch on a live product
+ * (`is_visible_storefront`, see setWebsiteVisibility): live + hidden means
+ * "sellable by staff, absent from the public website".
  */
 
 "use strict";
@@ -282,6 +286,56 @@ async function publish({ brand, user, request_id, id }) {
   return updated;
 }
 
+/**
+ * "Show on website" switch for a LIVE styled product.
+ *
+ * Status (draft → live → archived) answers "may we sell this?"; the
+ * `is_visible_storefront` flag answers "do we show it on the public website?".
+ * They are independent for a live product: live + visible=false is the
+ * "sold but not on the website" state. Staff surfaces (Quick Sale, orders,
+ * quotes, Change Order, WhatsApp/DM order links, Stock, Praxis) key off status
+ * only, so they keep selling it; every public storefront read additionally
+ * requires the flag (see storefront.repo / cart.service), so the site behaves
+ * as if the product doesn't exist.
+ *
+ * Only a live product can be toggled: a draft/archived one is not sold at all,
+ * and publish() is the only path that puts a product on the site. Unpublish →
+ * draft still forces the flag off, and publish() sets it back on.
+ */
+async function setWebsiteVisibility({ brand, user, request_id, id, visible }) {
+  const before = await repo.getById({ brand, id });
+  if (!before) throw new NotFoundError("Styled product");
+  if (before.status !== "live") {
+    throw new AppError(
+      "STYLED_NOT_LIVE",
+      "Only a live styled product can be shown or hidden on the website",
+      409,
+      {
+        user_message:
+          "Only live products can be shown or hidden on the website. Publish it first.",
+      },
+    );
+  }
+  // Idempotent: flipping to the state it's already in is a no-op (no audit
+  // noise, no needless event).
+  if (before.is_visible_storefront === visible) return before;
+  const updated = await repo.setWebsiteVisibility({ brand, id, visible });
+  if (!updated) throw new NotFoundError("Styled product");
+  await A(
+    brand,
+    user.user_id,
+    visible
+      ? "catalogue.styled.show_on_website"
+      : "catalogue.styled.hide_from_website",
+    id,
+    { is_visible_storefront: visible },
+    request_id,
+    { is_visible_storefront: before.is_visible_storefront },
+  );
+  events.emit("styled.website_visibility_changed", { brand, id, visible });
+  return updated;
+}
+
 async function unpublish({ brand, user, request_id, id, archive }) {
   const before = await repo.getById({ brand, id });
   if (!before) throw new NotFoundError("Styled product");
@@ -454,6 +508,7 @@ module.exports = {
   create,
   update,
   publish,
+  setWebsiteVisibility,
   unpublish,
   remove,
   listTrash,

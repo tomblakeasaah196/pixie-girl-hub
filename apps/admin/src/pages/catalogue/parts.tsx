@@ -1,9 +1,14 @@
 import { useState, type ReactNode } from "react";
-import { Search, Maximize2, Image as ImageIcon } from "lucide-react";
+import { Search, Maximize2, Image as ImageIcon, EyeOff } from "lucide-react";
 import { cn } from "@/lib/cn";
 import { Pill, type Tone } from "@/components/ui/primitives";
 import { Lightbox } from "@/components/ui/Lightbox";
-import type { Availability, StyledStatus } from "@/lib/catalogue";
+import {
+  isHiddenFromWebsite,
+  type Availability,
+  type StyledProduct,
+  type StyledStatus,
+} from "@/lib/catalogue";
 
 /**
  * Shared Catalogue UI atoms: a glass segmented tab bar, the production-framed
@@ -96,6 +101,21 @@ const STATUS_LABEL: Record<StyledStatus, string> = {
 };
 export function StyledStatusBadge({ status }: { status: StyledStatus }) {
   return <Pill tone={STATUS_TONE[status]}>{STATUS_LABEL[status]}</Pill>;
+}
+
+/** "Not on website" marker for a live product staff can sell but the public
+ *  site hides (the Show-on-website switch is off). Renders nothing otherwise. */
+export function WebsiteHiddenBadge({
+  s,
+}: {
+  s: Pick<StyledProduct, "status" | "is_visible_storefront">;
+}) {
+  if (!isHiddenFromWebsite(s)) return null;
+  return (
+    <Pill tone="neutral" dot={false}>
+      <EyeOff className="w-3 h-3" /> Not on website
+    </Pill>
+  );
 }
 
 /* ── Search box ─────────────────────────────────────────── */

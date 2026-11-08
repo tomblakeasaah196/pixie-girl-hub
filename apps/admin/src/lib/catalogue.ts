@@ -885,6 +885,9 @@ export function useUpdateVariant(productId: string) {
 export interface StyledFilters {
   q?: string;
   status?: StyledStatus;
+  /** 'hidden' = live but switched off the website ("sold, not on the site");
+   *  'visible' = on the website. */
+  website?: "hidden" | "visible";
   base_product_id?: string;
   category_id?: string;
   page?: number;
@@ -901,6 +904,7 @@ export function useStyledProducts(filters: StyledFilters = {}) {
           `/catalogue/styled-products${qs({
             q: filters.q,
             status: filters.status,
+            website: filters.website,
             base_product_id: filters.base_product_id,
             category_id: filters.category_id,
             page: filters.page ? String(filters.page) : undefined,
@@ -909,6 +913,13 @@ export function useStyledProducts(filters: StyledFilters = {}) {
         )
         .then(toList),
   });
+}
+
+/** A live styled product that staff can sell but the public website hides. */
+export function isHiddenFromWebsite(
+  s: Pick<StyledProduct, "status" | "is_visible_storefront">,
+): boolean {
+  return s.status === "live" && !s.is_visible_storefront;
 }
 
 export function useStyledProduct(id: string | null) {
@@ -950,6 +961,21 @@ export function usePublishStyled() {
   return useMutation({
     mutationFn: (id: string) =>
       api.post<StyledProduct>(`/catalogue/styled-products/${id}/publish`),
+    onSuccess: () => invalidateStyled(qc, brand),
+  });
+}
+
+/** "Show on website" switch for a LIVE styled product. Off = still sellable by
+ *  staff (Quick Sale, orders, order links…) but absent from the public site. */
+export function useSetStyledWebsiteVisibility() {
+  const qc = useQueryClient();
+  const brand = useBrand();
+  return useMutation({
+    mutationFn: ({ id, visible }: { id: string; visible: boolean }) =>
+      api.post<StyledProduct>(
+        `/catalogue/styled-products/${id}/website-visibility`,
+        { visible },
+      ),
     onSuccess: () => invalidateStyled(qc, brand),
   });
 }

@@ -308,6 +308,37 @@ async function getCollectionBySlug({ brand, slug }) {
   return { ...collection, products };
 }
 
+// SQL predicate: bundle `alias` contains a LIVE styled product that staff have
+// switched OFF the website ("sold but not on the website"). A hidden product
+// must not leak through the public site by way of a bundle, so such a bundle
+// is withheld from the storefront (list, detail, add-to-cart, checkout) — it
+// can't be shown or sold without exposing the product. Staff-built orders and
+// order links never use this: they keep selling the bundle and the product.
+// Scoped to status='live' on purpose: a draft/archived component already has
+// visible=false for a different reason and its bundle behaves exactly as it
+// did before this switch existed.
+function bundleHasHiddenComponentSql(brand, alias = "b") {
+  return `EXISTS (
+    SELECT 1 FROM ${t(brand, "bundle_offer_products")} hbp
+      JOIN ${t(brand, "styled_products")} hsp ON hsp.styled_id = hbp.styled_id
+     WHERE hbp.bundle_id = ${alias}.bundle_id
+       AND hsp.is_deleted = false AND hsp.status = 'live'
+       AND hsp.is_visible_storefront = false)`;
+}
+
+// True when `bundle_id` includes a hidden-from-website product (see above).
+// Used by the cart + checkout guards, which must refuse such a bundle even if a
+// stale client or crafted request still holds its id.
+async function bundleHasHiddenComponent({ brand, bundle_id }) {
+  const { rows } = await query(
+    `SELECT ${bundleHasHiddenComponentSql(brand, "b")} AS hidden
+       FROM ${t(brand, "bundle_offers")} b
+      WHERE b.bundle_id = $1`,
+    [bundle_id],
+  );
+  return rows[0] ? rows[0].hidden === true : false;
+}
+
 // Promotional bundles that are live on the storefront (visible + active +
 // inside their validity window), with their components for display.
 async function listBundles({ brand }) {
@@ -337,6 +368,7 @@ async function listBundles({ brand }) {
       WHERE b.is_visible_storefront = true AND b.is_active = true
         AND (b.valid_from IS NULL OR b.valid_from <= now())
         AND (b.valid_to IS NULL OR b.valid_to >= now())
+        AND NOT ${bundleHasHiddenComponentSql(brand, "b")}
       ORDER BY b.display_order, b.display_name`,
   );
   return rows;
@@ -433,7 +465,8 @@ async function getBundleByCode({ brand, code }) {
       WHERE b.bundle_code = $1
         AND b.is_visible_storefront = true AND b.is_active = true
         AND (b.valid_from IS NULL OR b.valid_from <= now())
-        AND (b.valid_to IS NULL OR b.valid_to >= now())`,
+        AND (b.valid_to IS NULL OR b.valid_to >= now())
+        AND NOT ${bundleHasHiddenComponentSql(brand, "b")}`,
     [code],
   );
   return rows[0] || null;
@@ -830,6 +863,7 @@ module.exports = {
   listCollections,
   listBundles,
   getBundleByCode,
+  bundleHasHiddenComponent,
   getPublishedSite,
   getDraftSite,
   listContentPosts,

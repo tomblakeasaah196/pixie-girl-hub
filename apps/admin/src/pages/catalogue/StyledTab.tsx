@@ -32,6 +32,7 @@ import {
   SearchBox,
   AvailabilityPill,
   StyledStatusBadge,
+  WebsiteHiddenBadge,
   CardGrid,
   CardGridSkeleton,
   CardShell,
@@ -51,6 +52,9 @@ const STATUS_TABS: { key: string; label: string }[] = [
   { key: "all", label: "All" },
   { key: "draft", label: "Drafts" },
   { key: "live", label: "Live" },
+  // Live but switched off the website: still sold by staff (Quick Sale, orders,
+  // order links), invisible to the public storefront.
+  { key: "hidden", label: "Not on website" },
   { key: "archived", label: "Archived" },
 ];
 
@@ -87,10 +91,17 @@ export function StyledTab() {
   useStockRealtime();
 
   const filters = useMemo(
-    () => ({
-      status: status === "all" ? undefined : (status as StyledStatus),
-      q: q.trim() || undefined,
-    }),
+    () =>
+      status === "hidden"
+        ? {
+            status: "live" as StyledStatus,
+            website: "hidden" as const,
+            q: q.trim() || undefined,
+          }
+        : {
+            status: status === "all" ? undefined : (status as StyledStatus),
+            q: q.trim() || undefined,
+          },
     [status, q],
   );
   const styled = useStyledProducts(filters);
@@ -319,7 +330,10 @@ function StyledCard({
         <span className="font-mono text-[10.5px] text-accent-glow">
           {s.styled_code}
         </span>
-        <StyledStatusBadge status={s.status} />
+        <div className="flex items-center gap-1.5 flex-wrap justify-end">
+          <WebsiteHiddenBadge s={s} />
+          <StyledStatusBadge status={s.status} />
+        </div>
       </div>
       <ExpandableText
         text={s.name}
@@ -377,6 +391,7 @@ function StyledListRow({
             {s.styled_code}
           </span>
           <StyledStatusBadge status={s.status} />
+          <WebsiteHiddenBadge s={s} />
           {s.ai_drafted && (
             <Pill tone="accent" dot={false}>
               <Sparkles className="w-3 h-3" /> AI draft

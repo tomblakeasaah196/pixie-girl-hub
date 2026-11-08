@@ -56,6 +56,10 @@ const styledUpdate = styledCreate.partial();
 
 const unpublish = z.object({ archive: z.boolean().optional() }).strict();
 
+// "Show on website" switch for a live product (true = visible on the public
+// storefront, false = sold by staff but hidden from the website).
+const websiteVisibility = z.object({ visible: z.boolean() }).strict();
+
 const aiDraft = z
   .object({
     base_product_id: z.string().uuid(),
@@ -110,6 +114,7 @@ module.exports = {
   validateStyledCreate: mw(styledCreate),
   validateStyledUpdate: mw(styledUpdate),
   validateUnpublish: mw(unpublish),
+  validateWebsiteVisibility: mw(websiteVisibility),
   validateAiDraft: mw(aiDraft),
   validateProductionSave: mw(productionSave),
   validateBomAdd: mw(bomAdd),

@@ -24,6 +24,8 @@ const retailResolver = require("../catalogue/retail-resolver");
 const styledRepo = require("../catalogue/styled.repo");
 const styledVariantsRepo = require("../catalogue/styled_variants.repo");
 const bundleService = require("../retention/bundle.service");
+// Public-storefront visibility guards ("sold but not on the website").
+const storefrontRepo = require("./storefront.repo");
 const {
   computeAvailability,
   reduceBundleAvailability,
@@ -295,7 +297,15 @@ async function addStorefrontItem({
       [item.bundle_id],
     );
     const b = rows[0];
-    if (!b)
+    // A bundle holding a product staff have hidden from the website can't be
+    // bought here either — it would sell the hidden product publicly.
+    if (
+      !b ||
+      (await storefrontRepo.bundleHasHiddenComponent({
+        brand: business,
+        bundle_id: b.bundle_id,
+      }))
+    )
       throw new AppError(
         "BUNDLE_NOT_FOUND",
         "This bundle is no longer available",
@@ -340,7 +350,16 @@ async function addStorefrontItem({
     const v = variants.find(
       (x) => x.styled_variant_id === item.styled_variant_id,
     );
-    if (!v || !styled || styled.is_deleted || styled.status !== "live")
+    // `is_visible_storefront` is the "Show on website" switch: a live product
+    // staff hide stays sellable by staff but must be unbuyable on the public
+    // site — the same 404 as a product that no longer exists.
+    if (
+      !v ||
+      !styled ||
+      styled.is_deleted ||
+      styled.status !== "live" ||
+      !styled.is_visible_storefront
+    )
       throw new AppError(
         "VARIANT_NOT_FOUND",
         "This item is no longer available",

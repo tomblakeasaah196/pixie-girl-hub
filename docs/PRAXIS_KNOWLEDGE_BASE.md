@@ -971,6 +971,25 @@ Girl only, while switched on in Config) · **Categories** · **Collections** ·
   your size config, plus Adjustable).
 - *Add a sellable styled product?* Catalogue → **Styled** → **New styled**. Open
   one at `/catalogue/styled/<id>`.
+- *Sell a product but keep it off the website (storefront)?* Open the **live**
+  styled product (`/catalogue/styled/<id>`) → switch **Show on website** off →
+  confirm **Hide from website**. It stays **Live**, so staff keep selling it
+  everywhere — Sales → **Quick Sale**, orders, quotations, **Change Order**,
+  WhatsApp/Instagram order links, Stock — but the public site behaves as if it
+  doesn't exist: gone from the shop, search, AI search, collections, shade finder,
+  sitemap and related-products, its page link shows "not found", and customers
+  can't add it to the bag (a bag already holding it shows the line as
+  unavailable). Any **public bundle** that includes it also leaves the website
+  (staff can still sell the bundle); the confirm lists which ones. Switch it back
+  on any time to relist it. Only people with Catalogue **approve** can flip it.
+  On the **Styled** tab such products carry a **Not on website** badge and have
+  their own **Not on website** filter tab. Only a *live* product has the switch.
+  **Unpublish is different** — it sends the product back to a draft, which takes
+  it off the website *and* stops it being sold through order links; use
+  **Show on website** off when you still want to sell it. A product that was live
+  when it went to Trash comes back from **Restore** in this same "live, not on
+  website" state until you switch it on. Sales campaigns are separate: a campaign page that includes the product
+  still shows it, because staff added it there on purpose.
 - *Point one styled colour×size at a different base SKU?* Open the styled product
   → Sizes & variants → click the **Base** link on that row → pick the base.
 - *Generate the colour×size matrix on the right per-size bases?* Styled product →

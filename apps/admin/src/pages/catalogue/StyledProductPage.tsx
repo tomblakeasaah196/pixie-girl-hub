@@ -7,6 +7,8 @@ import {
   Archive,
   Undo2,
   Trash2,
+  Eye,
+  EyeOff,
 } from "lucide-react";
 import { useBreadcrumbs } from "@/stores/breadcrumbs";
 import { useAuthStore } from "@/stores/auth";
@@ -15,6 +17,7 @@ import {
   ErrorState,
   ConfirmDialog,
   NumberField,
+  Toggle,
 } from "@/components/ui/controls";
 import { FormSection, Field } from "@/components/ui/Form";
 import {
@@ -23,6 +26,7 @@ import {
   useUpdateStyled,
   usePublishStyled,
   useUnpublishStyled,
+  useSetStyledWebsiteVisibility,
   useRemoveStyled,
   type StyledProduct,
 } from "@/lib/catalogue";
@@ -30,7 +34,11 @@ import { useAddStyledToCampaign, type Campaign } from "@/lib/campaigns";
 import { CampaignPickerDropdown } from "@/components/campaign/CampaignPickerDropdown";
 import { useToastStore } from "@/components/notifications/NotificationToast";
 import { toastReport } from "@/lib/error-report";
-import { AvailabilityPill, StyledStatusBadge } from "./parts";
+import {
+  AvailabilityPill,
+  StyledStatusBadge,
+  WebsiteHiddenBadge,
+} from "./parts";
 import { BaseProductPicker } from "./BaseProductPicker";
 import { StyledVariantsManager } from "./StyledVariantsManager";
 import { StyledProductionManager } from "./StyledProductionManager";
@@ -198,8 +206,31 @@ function StyledEditor({
   const toast = useToastStore();
   const publish = usePublishStyled();
   const unpublish = useUnpublishStyled();
+  const setWebsite = useSetStyledWebsiteVisibility();
+  const [confirmHide, setConfirmHide] = useState(false);
   const remove = useRemoveStyled();
   const addToCampaign = useAddStyledToCampaign();
+
+  // Public bundles that include this product. A hidden product can't be shown
+  // or sold on the website, so these bundles leave the website with it (staff
+  // can still sell them). Surfaced in the confirm so it's never a surprise.
+  const publicBundles = (s.bundles ?? []).filter((b) => b.is_visible_storefront);
+
+  const applyWebsiteVisibility = (visible: boolean) =>
+    setWebsite.mutate(
+      { id: s.styled_id, visible },
+      {
+        onSuccess: () => setConfirmHide(false),
+        onError: (err) =>
+          toastReport(
+            "Catalogue → Styled product",
+            visible
+              ? "Could not show on website"
+              : "Could not hide from website",
+            err,
+          ),
+      },
+    );
 
   // The bases this style actually sells from — the distinct per-size bases of
   // its ACTIVE variants (not just the size-S seed the card used to headline).
@@ -385,6 +416,7 @@ function StyledEditor({
           Catalogue
         </Button>
         <StyledStatusBadge status={s.status} />
+        <WebsiteHiddenBadge s={s} />
         {s.ai_drafted && (
           <Pill tone="accent" dot={false}>
             <Sparkles className="w-3 h-3" /> AI draft
@@ -428,6 +460,7 @@ function StyledEditor({
               size="sm"
               icon={<Undo2 className="w-3.5 h-3.5" />}
               disabled={unpublish.isPending}
+              title="Back to draft: off the website AND no longer sellable via order links. To keep selling it without listing it online, switch off “Show on website” below."
               onClick={() => unpublish.mutate({ id: s.styled_id })}
             >
               Unpublish
@@ -447,6 +480,38 @@ function StyledEditor({
           )}
         </div>
       </div>
+
+      {/* Show on website — sold-but-not-listed switch. Only a LIVE product has
+          one: drafts/archived aren't sold, so there is nothing to hide. */}
+      {s.status === "live" && (
+        <Card className="p-4 mb-4 flex items-center gap-4 flex-wrap">
+          <span className="grid place-items-center w-10 h-10 rounded-[12px] bg-text-primary/[0.06] text-text-muted shrink-0">
+            {s.is_visible_storefront ? (
+              <Eye className="w-[18px] h-[18px]" />
+            ) : (
+              <EyeOff className="w-[18px] h-[18px]" />
+            )}
+          </span>
+          <div className="flex-1 min-w-[220px]">
+            <div className="font-display text-[15px]">Show on website</div>
+            <div className="text-[12px] text-text-muted leading-relaxed">
+              {s.is_visible_storefront
+                ? "Customers can find and buy this on the website. Switch it off to keep selling it in Quick Sale, orders and order links without listing it online."
+                : "Hidden from the website, its search, collections and shade finder. You can still sell it in Quick Sale, orders, quotes and order links."}
+            </div>
+          </div>
+          <Toggle
+            checked={s.is_visible_storefront}
+            disabled={!canPublish || setWebsite.isPending}
+            ariaLabel="Show on website"
+            label={s.is_visible_storefront ? "On website" : "Not on website"}
+            onChange={(v) => {
+              if (v) applyWebsiteVisibility(true);
+              else setConfirmHide(true);
+            }}
+          />
+        </Card>
+      )}
 
       <div className="grid grid-cols-1 lg:grid-cols-[1fr_300px] gap-4">
         {/* Editor */}
@@ -687,6 +752,37 @@ function StyledEditor({
         <StyledProductionManager styledId={s.styled_id} canEdit={canEdit} />
       </div>
 
+      <ConfirmDialog
+        open={confirmHide}
+        onClose={() => setConfirmHide(false)}
+        onConfirm={() => applyWebsiteVisibility(false)}
+        title="Hide from the website?"
+        message={
+          <>
+            <p>
+              “{s.name}” will disappear from the website — shop, search,
+              collections, shade finder and its own page — and customers will
+              no longer be able to add it to their bag. Staff can still sell it
+              in Quick Sale, orders, quotes and order links. You can turn it
+              back on any time.
+            </p>
+            {publicBundles.length > 0 && (
+              <p className="mt-2">
+                {publicBundles.length === 1
+                  ? "This public bundle includes it and will also leave the website: "
+                  : `These ${publicBundles.length} public bundles include it and will also leave the website: `}
+                <span className="text-text-primary">
+                  {publicBundles.map((b) => b.display_name).join(", ")}
+                </span>
+                . Staff can still sell them.
+              </p>
+            )}
+          </>
+        }
+        confirmLabel="Hide from website"
+        tone="accent"
+        busy={setWebsite.isPending}
+      />
       <ConfirmDialog
         open={confirmDelete}
         onClose={() => setConfirmDelete(false)}

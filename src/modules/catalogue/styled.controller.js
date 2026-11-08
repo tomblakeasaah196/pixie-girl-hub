@@ -24,6 +24,10 @@ async function list(req, res) {
         base_product_id: req.query.base_product_id,
         category_id: req.query.category_id,
         status: req.query.status,
+        // 'hidden' = live but off the website; 'visible' = on the website.
+        website: ["hidden", "visible"].includes(req.query.website)
+          ? req.query.website
+          : undefined,
       },
       page,
       page_size,
@@ -56,6 +60,16 @@ async function update(req, res) {
 async function publish(req, res) {
   res.json({
     data: await service.publish({ ...base(req), id: req.params.id }),
+  });
+}
+
+async function setWebsiteVisibility(req, res) {
+  res.json({
+    data: await service.setWebsiteVisibility({
+      ...base(req),
+      id: req.params.id,
+      visible: req.body.visible,
+    }),
   });
 }
 
@@ -132,6 +146,7 @@ module.exports = {
   create,
   update,
   publish,
+  setWebsiteVisibility,
   unpublish,
   remove,
   listTrash,

@@ -253,7 +253,7 @@ export interface StyledVariant {
   size_premium_ngn: number;
   size_premium_usd: number | null;
   lace_label: string | null;
-  lace_premium_ngn: number | null;
+  lace_premium_ngn: number;
   lace_premium_usd: number | null;
   base_product_name?: string | null;
   // Live stock behind this variant's own base (falls back to the seed base).
@@ -879,6 +879,19 @@ export function useUpdateVariant(productId: string) {
   });
 }
 
+export function useDeleteVariant(productId: string) {
+  const qc = useQueryClient();
+  const brand = useBrand();
+  return useMutation({
+    mutationFn: (variantId: string) =>
+      api.delete<void>(`/catalogue/products/${productId}/variants/${variantId}`),
+    onSuccess: () =>
+      qc.invalidateQueries({
+        queryKey: ["catalogue", "variants", brand, productId],
+      }),
+  });
+}
+
 // ════════════════════════════════════════════════════════════
 // Styled products
 // ════════════════════════════════════════════════════════════
@@ -1091,6 +1104,17 @@ export function useUpdateCollection() {
   return useMutation({
     mutationFn: ({ id, patch }: { id: string; patch: Partial<Collection> }) =>
       api.patch<Collection>(`/catalogue/collections/${id}`, patch),
+    onSuccess: () =>
+      qc.invalidateQueries({ queryKey: ["catalogue", "collections", brand] }),
+  });
+}
+
+export function useDeleteCollection() {
+  const qc = useQueryClient();
+  const brand = useBrand();
+  return useMutation({
+    mutationFn: (id: string) =>
+      api.delete<void>(`/catalogue/collections/${id}`),
     onSuccess: () =>
       qc.invalidateQueries({ queryKey: ["catalogue", "collections", brand] }),
   });
@@ -1349,7 +1373,7 @@ export function useVaultAccess() {
   return useQuery<{ can_see: boolean }>({
     queryKey: ["catalogue", "vault-access", brand],
     queryFn: () =>
-      api.get<{ can_see: boolean }>("/catalogue/cost-vault/access"),
+      api.get<{ can_see: boolean }>(`/catalogue/cost-vault/access`),
     staleTime: 5 * 60_000,
   });
 }
@@ -1525,7 +1549,8 @@ export function useDeleteBundle() {
   });
 }
 
-// ── Collage covers (generated from the bundle's product photos) ──
+// ════════════════════════════════════════════════════════════
+// Collage covers (generated from the bundle's product photos) ──
 /** The curated title fonts the server can render into a collage. Single source
  *  of truth for the picker, so it only offers faces that actually render. */
 export function useCollageFonts() {
@@ -1786,7 +1811,8 @@ export function useRestoreLaceType() {
   });
 }
 
-// ── USD pricing: bulk "Apply exchange rate" tool ─────────
+// ════════════════════════════════════════════════════════════
+// USD pricing: bulk "Apply exchange rate" tool ─────────
 export type UsdRounding = "exact" | "whole" | "ninety_nine";
 
 /** Per-section count of USD fields a reprice run would touch. */
@@ -1941,7 +1967,161 @@ export function useUndoUsdReprice() {
   });
 }
 
-// ── Colours ──────────────────────────────────────────────
+// ════════════════════════════════════════════════════════════
+// Temporary Discount (P0-9) — server-side DB storage & auto-revert
+// ════════════════════════════════════════════════════════════
+
+export type TemporaryDiscountType = "percentage" | "amount";
+export type TemporaryDiscountRounding = "exact" | "whole" | "ninety_nine";
+
+export interface TemporaryDiscountConfig {
+  usd_fx_rate: number | null;
+  usd_fx_rate_applied_at: string | null;
+  usd_fx_rate_applied_by: string | null;
+}
+
+export interface TemporaryDiscountStatus {
+  config: TemporaryDiscountConfig | null;
+  last_run: {
+    run_id: string;
+    discount_type: TemporaryDiscountType;
+    value: number;
+    rounding: TemporaryDiscountRounding;
+    period_start: string;
+    period_end: string;
+    rows_changed: number;
+    applied_at: string;
+    is_undone: boolean;
+    applied_by_email: string | null;
+  } | null;
+  counts: UsdRepriceCounts;
+  // Live NGN-per-USD market rate (hint), or null when no FX provider configured.
+  market_rate: number | null;
+  // A discount change someone asked for, waiting on the CEO (null when none).
+  pending_request: TemporaryDiscountRateChangeRequest | null;
+}
+
+export interface TemporaryDiscountRateChangeRequest {
+  instance_id: string;
+  discount_type: TemporaryDiscountType;
+  value: number;
+  rounding: TemporaryDiscountRounding;
+  period_start: string;
+  period_end: string;
+  current_rate: number | null;
+  requested_by: string | null;
+  requested_by_email: string | null;
+  requested_at: string;
+}
+
+export interface TemporaryDiscountPreview {
+  discount_type: TemporaryDiscountType;
+  value: number;
+  rounding: TemporaryDiscountRounding;
+  period_start: string;
+  period_end: string;
+  counts: UsdRepriceCounts;
+  sample: {
+    name: string;
+    ngn: number | null;
+    current_usd: number | null;
+    new_usd: number | null;
+  }[];
+}
+
+export interface TemporaryDiscountApplied {
+  status: "applied";
+  run_id: string;
+  discount_type: TemporaryDiscountType;
+  value: number;
+  rounding: TemporaryDiscountRounding;
+  period_start: string;
+  period_end: string;
+  rows_changed: number;
+  counts: UsdRepriceCounts;
+  applied_at: string;
+}
+
+/** A non-CEO's Apply: nothing changed yet — it waits on the CEO. */
+export interface TemporaryDiscountRateChangePending {
+  status: "pending_approval";
+  instance_id: string;
+  discount_type: TemporaryDiscountType;
+  value: number;
+  rounding: TemporaryDiscountRounding;
+  period_start: string;
+  period_end: string;
+}
+
+export type TemporaryDiscountResult = TemporaryDiscountApplied | TemporaryDiscountRateChangePending;
+
+export function useTemporaryDiscountPricing() {
+  const brand = useBrand();
+  return useQuery<TemporaryDiscountStatus>({
+    queryKey: ["catalogue", "temporary-discount-pricing", brand],
+    queryFn: () => api.get<TemporaryDiscountStatus>("/catalogue/temporary-discount-pricing"),
+  });
+}
+
+/** Read-only preview of a temporary discount: per-section counts + a before/after sample. */
+export function useTemporaryDiscountPreview() {
+  return useMutation({
+    mutationFn: (input: { discount_type: TemporaryDiscountType; value: number; rounding: TemporaryDiscountRounding; period_start: string; period_end: string }) =>
+      api.post<TemporaryDiscountPreview>("/catalogue/temporary-discount-pricing/preview", input),
+  });
+}
+
+/** A temporary discount touches styled products — invalidate every catalogue surface so prices refetch. */
+function invalidateTemporaryDiscount(qc: QueryClient, brand: string) {
+  qc.invalidateQueries({ queryKey: ["catalogue", "styled", brand] });
+  qc.invalidateQueries({ queryKey: ["catalogue", "temporary-discount-pricing", brand] });
+}
+
+export function useApplyTemporaryDiscount() {
+  const qc = useQueryClient();
+  const brand = useBrand();
+  return useMutation({
+    mutationFn: (input: { discount_type: TemporaryDiscountType; value: number; rounding: TemporaryDiscountRounding; period_start: string; period_end: string }) =>
+      api.post<TemporaryDiscountResult>("/catalogue/temporary-discount-pricing/apply", {
+        ...input,
+        confirm: true,
+      }),
+    onSuccess: () => invalidateTemporaryDiscount(qc, brand),
+  });
+}
+
+/** CEO: approve a requested temporary discount (applies it) or reject it (nothing changes). */
+export function useDecideTemporaryDiscountChange() {
+  const qc = useQueryClient();
+  const brand = useBrand();
+  return useMutation({
+    mutationFn: (input: {
+      instance_id: string;
+      decision: "approve" | "reject";
+      notes?: string;
+    }) =>
+      api.post<TemporaryDiscountApplied | { status: "rejected" | "pending_approval" }>(
+        `/catalogue/temporary-discount-pricing/requests/${input.instance_id}/${input.decision}`,
+        input.notes ? { notes: input.notes } : {},
+      ),
+    onSuccess: () => invalidateTemporaryDiscount(qc, brand),
+  });
+}
+
+export function useUndoTemporaryDiscount() {
+  const qc = useQueryClient();
+  const brand = useBrand();
+  return useMutation({
+    mutationFn: () =>
+      api.post<{ run_id: string; rows_restored: number }>(
+        "/catalogue/temporary-discount-pricing/undo",
+      ),
+    onSuccess: () => invalidateTemporaryDiscount(qc, brand),
+  });
+}
+
+// ════════════════════════════════════════════════════════════
+// Colours ──────────────────────────────────────────────
 export function useStyledColours(styledId: string | null) {
   const brand = useBrand();
   return useQuery<StyledColour[]>({
@@ -2142,10 +2322,9 @@ export function useStyledProductTrash(styledId: string | null, enabled = true) {
       api.get<StyledTrashContents>(
         `/catalogue/styled-products/${styledId}/trash`,
       ),
-    enabled: enabled && !!styledId,
+    enabled,
   });
 }
-
 export function useRestoreColour(styledId: string) {
   const qc = useQueryClient();
   const brand = useBrand();
@@ -2157,7 +2336,6 @@ export function useRestoreColour(styledId: string) {
     onSuccess: () => invalidateStyledProductTrash(qc, brand, styledId),
   });
 }
-
 export function useRestoreStyledVariant(styledId: string) {
   const qc = useQueryClient();
   const brand = useBrand();

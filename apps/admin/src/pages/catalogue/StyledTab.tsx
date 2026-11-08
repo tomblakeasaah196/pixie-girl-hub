@@ -9,6 +9,7 @@ import {
   Trash2,
   LayoutGrid,
   List as ListIcon,
+  Minus,
 } from "lucide-react";
 import {
   Button,
@@ -41,6 +42,7 @@ import {
 import { AiDraftModal } from "./AiDraftModal";
 import { SizeGuideModal } from "./SizeGuideModal";
 import { TrashModal } from "./TrashModal";
+import { TemporaryDiscountModal } from "./TemporaryDiscountModal";
 import { ImportExportControls } from "@/components/catalogue/ImportExportControls";
 
 /**
@@ -69,6 +71,7 @@ export function StyledTab() {
   const [aiOpen, setAiOpen] = useState(false);
   const [sizeOpen, setSizeOpen] = useState(false);
   const [trashOpen, setTrashOpen] = useState(false);
+  const [discountOpen, setDiscountOpen] = useState(false);
   const [view, setView] = useState<"thumbnail" | "list">(
     () =>
       (localStorage.getItem(VIEW_KEY) as "thumbnail" | "list") || "thumbnail",
@@ -218,6 +221,16 @@ export function StyledTab() {
               Trash
             </Button>
           )}
+          {can("catalogue", "edit") && (
+            <Button
+              size="sm"
+              variant="ghost"
+              icon={<Minus className="w-3.5 h-3.5" />}
+              onClick={() => setDiscountOpen(true)}
+            >
+              Temporary discount
+            </Button>
+          )}
           {canCreate && (
             <Button
               size="sm"
@@ -300,6 +313,7 @@ export function StyledTab() {
       />
       <SizeGuideModal open={sizeOpen} onClose={() => setSizeOpen(false)} />
       <TrashModal open={trashOpen} onClose={() => setTrashOpen(false)} />
+      <TemporaryDiscountModal open={discountOpen} onClose={() => setDiscountOpen(false)} />
     </div>
   );
 }

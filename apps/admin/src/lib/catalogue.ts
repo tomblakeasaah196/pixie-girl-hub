@@ -253,7 +253,7 @@ export interface StyledVariant {
   size_premium_ngn: number;
   size_premium_usd: number | null;
   lace_label: string | null;
-  lace_premium_ngn: number;
+  lace_premium_ngn: number | null;
   lace_premium_usd: number | null;
   base_product_name?: string | null;
   // Live stock behind this variant's own base (falls back to the seed base).
@@ -879,19 +879,6 @@ export function useUpdateVariant(productId: string) {
   });
 }
 
-export function useDeleteVariant(productId: string) {
-  const qc = useQueryClient();
-  const brand = useBrand();
-  return useMutation({
-    mutationFn: (variantId: string) =>
-      api.delete<void>(`/catalogue/products/${productId}/variants/${variantId}`),
-    onSuccess: () =>
-      qc.invalidateQueries({
-        queryKey: ["catalogue", "variants", brand, productId],
-      }),
-  });
-}
-
 // ════════════════════════════════════════════════════════════
 // Styled products
 // ════════════════════════════════════════════════════════════
@@ -1104,17 +1091,6 @@ export function useUpdateCollection() {
   return useMutation({
     mutationFn: ({ id, patch }: { id: string; patch: Partial<Collection> }) =>
       api.patch<Collection>(`/catalogue/collections/${id}`, patch),
-    onSuccess: () =>
-      qc.invalidateQueries({ queryKey: ["catalogue", "collections", brand] }),
-  });
-}
-
-export function useDeleteCollection() {
-  const qc = useQueryClient();
-  const brand = useBrand();
-  return useMutation({
-    mutationFn: (id: string) =>
-      api.delete<void>(`/catalogue/collections/${id}`),
     onSuccess: () =>
       qc.invalidateQueries({ queryKey: ["catalogue", "collections", brand] }),
   });
@@ -1919,6 +1895,7 @@ function invalidateAllCatalogue(qc: QueryClient, brand: string) {
     "bundles",
     "services",
     "usd-pricing",
+    "temporary-discount",
   ].forEach((k) =>
     qc.invalidateQueries({ queryKey: ["catalogue", k, brand] }),
   );
@@ -1968,121 +1945,105 @@ export function useUndoUsdReprice() {
 }
 
 // ════════════════════════════════════════════════════════════
-// Temporary Discount (P0-9) — server-side DB storage & auto-revert
+// Temporary Discount — a sale window on USD selling prices
 // ════════════════════════════════════════════════════════════
+// A period + a reduction (percentage, or a flat ₦ amount), derived from the
+// stored FX rate exactly like the "Apply USD exchange rate" tool. The server
+// snapshots the prior USD prices, writes the discounted ones, and restores the
+// snapshot at period end — so nothing here recomputes prices, it only drives
+// the endpoints in src/modules/catalogue/temporary-discount.*.
+// No approval workflow: catalogue:edit is the gate.
 
 export type TemporaryDiscountType = "percentage" | "amount";
 export type TemporaryDiscountRounding = "exact" | "whole" | "ninety_nine";
 
-export interface TemporaryDiscountConfig {
-  usd_fx_rate: number | null;
-  usd_fx_rate_applied_at: string | null;
-  usd_fx_rate_applied_by: string | null;
-}
-
-export interface TemporaryDiscountStatus {
-  config: TemporaryDiscountConfig | null;
-  last_run: {
-    run_id: string;
-    discount_type: TemporaryDiscountType;
-    value: number;
-    rounding: TemporaryDiscountRounding;
-    period_start: string;
-    period_end: string;
-    rows_changed: number;
-    applied_at: string;
-    is_undone: boolean;
-    applied_by_email: string | null;
-  } | null;
-  counts: UsdRepriceCounts;
-  // Live NGN-per-USD market rate (hint), or null when no FX provider configured.
-  market_rate: number | null;
-  // A discount change someone asked for, waiting on the CEO (null when none).
-  pending_request: TemporaryDiscountRateChangeRequest | null;
-}
-
-export interface TemporaryDiscountRateChangeRequest {
-  instance_id: string;
+export interface TemporaryDiscountRun {
+  discount_id: string;
   discount_type: TemporaryDiscountType;
   value: number;
   rounding: TemporaryDiscountRounding;
+  fx_rate: number;
+  styled_ids: string[] | null;
   period_start: string;
   period_end: string;
-  current_rate: number | null;
-  requested_by: string | null;
-  requested_by_email: string | null;
-  requested_at: string;
+  rows_changed: number;
+  counts: UsdRepriceCounts;
+  status: "active" | "ended" | "undone";
+  revert_reason: "expired" | "manual" | null;
+  reverted_at: string | null;
+  applied_at: string;
+  applied_by_email: string | null;
+}
+
+export interface TemporaryDiscountStatus {
+  /** NGN per 1 USD from Catalogue → Config; null when it has never been set. */
+  fx_rate: number | null;
+  /** The live sale window, or null when none is running. */
+  active: TemporaryDiscountRun | null;
+  /** Recent windows, newest first (ended + undone included). */
+  recent: TemporaryDiscountRun[];
+  /** Per-section row counts an apply would touch right now. */
+  counts: UsdRepriceCounts;
 }
 
 export interface TemporaryDiscountPreview {
   discount_type: TemporaryDiscountType;
   value: number;
   rounding: TemporaryDiscountRounding;
-  period_start: string;
-  period_end: string;
+  fx_rate: number;
   counts: UsdRepriceCounts;
   sample: {
     name: string;
     ngn: number | null;
     current_usd: number | null;
     new_usd: number | null;
+    /** The ₦ reduction would take this price to zero — surfaced, not floored. */
+    excluded: boolean;
   }[];
+  excluded_count: number;
 }
 
-export interface TemporaryDiscountApplied {
-  status: "applied";
-  run_id: string;
+export interface TemporaryDiscountInput {
   discount_type: TemporaryDiscountType;
   value: number;
   rounding: TemporaryDiscountRounding;
   period_start: string;
   period_end: string;
-  rows_changed: number;
-  counts: UsdRepriceCounts;
-  applied_at: string;
+  /** Omit for every styled product; set to narrow the sale to these. */
+  styled_ids?: string[] | null;
 }
 
-/** A non-CEO's Apply: nothing changed yet — it waits on the CEO. */
-export interface TemporaryDiscountRateChangePending {
-  status: "pending_approval";
-  instance_id: string;
-  discount_type: TemporaryDiscountType;
-  value: number;
-  rounding: TemporaryDiscountRounding;
-  period_start: string;
-  period_end: string;
+/** A discount touches every catalogue price — refetch the lot. */
+function invalidateTemporaryDiscount(qc: QueryClient, brand: string) {
+  qc.invalidateQueries({ queryKey: ["catalogue", "temporary-discount", brand] });
+  invalidateAllCatalogue(qc, brand);
 }
 
-export type TemporaryDiscountResult = TemporaryDiscountApplied | TemporaryDiscountRateChangePending;
-
-export function useTemporaryDiscountPricing() {
+export function useTemporaryDiscount() {
   const brand = useBrand();
   return useQuery<TemporaryDiscountStatus>({
-    queryKey: ["catalogue", "temporary-discount-pricing", brand],
-    queryFn: () => api.get<TemporaryDiscountStatus>("/catalogue/temporary-discount-pricing"),
+    queryKey: ["catalogue", "temporary-discount", brand],
+    queryFn: () => api.get<TemporaryDiscountStatus>("/catalogue/temporary-discount"),
   });
 }
 
-/** Read-only preview of a temporary discount: per-section counts + a before/after sample. */
+/** Read-only preview: per-section counts + a before/after sample. Writes nothing. */
 export function useTemporaryDiscountPreview() {
   return useMutation({
-    mutationFn: (input: { discount_type: TemporaryDiscountType; value: number; rounding: TemporaryDiscountRounding; period_start: string; period_end: string }) =>
-      api.post<TemporaryDiscountPreview>("/catalogue/temporary-discount-pricing/preview", input),
+    mutationFn: (input: TemporaryDiscountInput) =>
+      api.post<TemporaryDiscountPreview>(
+        "/catalogue/temporary-discount/preview",
+        input,
+      ),
   });
-}
-
-/** A temporary discount touches styled products — invalidate every catalogue surface so prices refetch. */
-function invalidateTemporaryDiscount(qc: QueryClient, brand: string) {
-  qc.invalidateQueries({ queryKey: ["catalogue", "styled", brand] });
-  qc.invalidateQueries({ queryKey: ["catalogue", "temporary-discount-pricing", brand] });
 }
 
 export function useApplyTemporaryDiscount() {
   const qc = useQueryClient();
   const brand = useBrand();
   return useMutation({
-    mutationFn: (input: { discount_type: TemporaryDiscountType; value: number; rounding: TemporaryDiscountRounding; period_start: string; period_end: string }) =>
-      api.post<TemporaryDiscountResult>("/catalogue/temporary-discount-pricing/apply", {
+    mutationFn: (input: TemporaryDiscountInput) =>
+      api.post<TemporaryDiscountRun>("/catalogue/temporary-discount/apply", {
         ...input,
         confirm: true,
       }),
@@ -2090,36 +2051,19 @@ export function useApplyTemporaryDiscount() {
   });
 }
 
-/** CEO: approve a requested temporary discount (applies it) or reject it (nothing changes). */
-export function useDecideTemporaryDiscountChange() {
-  const qc = useQueryClient();
-  const brand = useBrand();
-  return useMutation({
-    mutationFn: (input: {
-      instance_id: string;
-      decision: "approve" | "reject";
-      notes?: string;
-    }) =>
-      api.post<TemporaryDiscountApplied | { status: "rejected" | "pending_approval" }>(
-        `/catalogue/temporary-discount-pricing/requests/${input.instance_id}/${input.decision}`,
-        input.notes ? { notes: input.notes } : {},
-      ),
-    onSuccess: () => invalidateTemporaryDiscount(qc, brand),
-  });
-}
-
+/** End the live window early and put the prices back. */
 export function useUndoTemporaryDiscount() {
   const qc = useQueryClient();
   const brand = useBrand();
   return useMutation({
-    mutationFn: () =>
-      api.post<{ run_id: string; rows_restored: number }>(
-        "/catalogue/temporary-discount-pricing/undo",
+    mutationFn: (input: { discount_id?: string } = {}) =>
+      api.post<{ status: "undone"; discount_id: string; rows_restored: number }>(
+        "/catalogue/temporary-discount/undo",
+        input,
       ),
     onSuccess: () => invalidateTemporaryDiscount(qc, brand),
   });
 }
-
 // ════════════════════════════════════════════════════════════
 // Colours ──────────────────────────────────────────────
 export function useStyledColours(styledId: string | null) {
@@ -2322,7 +2266,9 @@ export function useStyledProductTrash(styledId: string | null, enabled = true) {
       api.get<StyledTrashContents>(
         `/catalogue/styled-products/${styledId}/trash`,
       ),
-    enabled,
+    // Never fire this without a product id — it would request
+    // .../styled-products/null/trash.
+    enabled: enabled && !!styledId,
   });
 }
 export function useRestoreColour(styledId: string) {

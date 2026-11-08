@@ -18,6 +18,8 @@ const styledVar = require("./styled_variants.controller");
 const styledVarV = require("./styled_variants.validator");
 const usdReprice = require("./usd-reprice.controller");
 const usdRepriceV = require("./usd-reprice.validator");
+const tempDiscount = require("./temporary-discount.controller");
+const tempDiscountV = require("./temporary-discount.validator");
 const shades = require("./shades.controller");
 const shadesV = require("./shades.validator");
 const care = require("./care-accessories.controller");
@@ -251,6 +253,31 @@ router.post(
   can("edit"),
   usdRepriceV.validateDecision,
   usdReprice.rejectRequest,
+);
+
+// ── Temporary discount on USD selling prices (Catalogue → Styled tab) ──
+// A sale window: a period plus a reduction (percentage, or a flat ₦ amount),
+// derived from the stored FX rate. No approval step — a merchandising action,
+// gated by catalogue:edit. Reads are view; writes are edit. A discount ends by
+// itself at period_end (cron sweep + a lazy revert on read), or early via undo.
+router.get("/temporary-discount", can("view"), tempDiscount.status);
+router.post(
+  "/temporary-discount/preview",
+  can("edit"),
+  tempDiscountV.validatePreview,
+  tempDiscount.preview,
+);
+router.post(
+  "/temporary-discount/apply",
+  can("edit"),
+  tempDiscountV.validateApply,
+  tempDiscount.apply,
+);
+router.post(
+  "/temporary-discount/undo",
+  can("edit"),
+  tempDiscountV.validateUndo,
+  tempDiscount.undo,
 );
 // Import / export engine (PR-B): multi-sheet .xlsx (styled + colours +
 // reference). Literal segments before :id so they're never shadowed.

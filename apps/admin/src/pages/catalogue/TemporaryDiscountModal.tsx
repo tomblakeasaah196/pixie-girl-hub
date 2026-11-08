@@ -1,51 +1,61 @@
-import { useEffect, useMemo, useState } from "react";
+import { useMemo, useState } from "react";
 import {
   AlertTriangle,
-  Calendar,
   Clock,
   DollarSign,
-  Minus,
+  Hourglass,
+  Info,
   Percent,
   RefreshCw,
-  Send,
-  TrendingUp,
+  TrendingDown,
   Undo2,
-  X,
 } from "lucide-react";
 import { Modal } from "@/components/ui/Modal";
 import { Button } from "@/components/ui/primitives";
-import { ExpandableText } from "@/components/ui/ExpandableText";
 import { formatDate } from "@/lib/format";
-import { NumberField, Select, DatePicker } from "@/components/ui/controls";
+import { NumberField, Select } from "@/components/ui/controls";
 import {
   useApplyTemporaryDiscount,
-  useDecideTemporaryDiscountChange,
-  useUndoTemporaryDiscount,
-  useTemporaryDiscountPricing,
+  useTemporaryDiscount,
   useTemporaryDiscountPreview,
-  type TemporaryDiscountRateChangeRequest,
+  useUndoTemporaryDiscount,
   type TemporaryDiscountRounding,
+  type TemporaryDiscountRun,
   type TemporaryDiscountType,
+  type UsdRepriceCounts,
 } from "@/lib/catalogue";
-import { useAuthStore } from "@/stores/auth";
 
 /**
- * "Temporary Discount" (Catalogue → Config). The owner picks a period,
- * then picks whether percentage reduction or amount reduction.
- * If percentage, enter a percent. If amount, enter like 40000.
- * Every product's amount reduces by that amount (converted from NGN to USD
- * using the exchange rate in config, then applied to dollars).
- * The discount is stored in the DB and reverts at the end of the period.
+ * "Temporary discount" — a sale window on the catalogue's USD selling prices.
+ *
+ * The owner picks a PERIOD, then a REDUCTION: a percentage off, or a flat ₦
+ * amount per unit. Both are derived from the NGN price and the exchange rate
+ * stored in Catalogue → Config (the same derivation the FX reprice tool uses),
+ * so the discounted dollars always agree with the ₦ price they came from.
+ *
+ * The server snapshots the old prices and puts them back when the period ends
+ * — automatically (every 5 minutes, plus a lazy revert on read), or right away
+ * if you press Undo. Nothing here is an approval: it is a merchandising action
+ * gated by catalogue:edit, and it undoes itself.
  */
 const DISCOUNT_TYPE_OPTIONS: { value: TemporaryDiscountType; label: string }[] = [
-  { value: "percentage", label: "Percentage reduction (%)" },
-  { value: "amount", label: "Amount reduction (₦)" },
+  { value: "percentage", label: "Percentage off" },
+  { value: "amount", label: "Flat ₦ amount off" },
 ];
 
 const ROUNDING_OPTIONS: { value: TemporaryDiscountRounding; label: string }[] = [
   { value: "exact", label: "Exact (2 decimals)" },
   { value: "whole", label: "Nearest whole $" },
   { value: "ninety_nine", label: "Charm price (.99)" },
+];
+
+/** Section labels for the per-table counts, in the order the server returns. */
+const SECTION_LABELS: { key: keyof UsdRepriceCounts; label: string }[] = [
+  { key: "variants", label: "Base product variants" },
+  { key: "styled", label: "Styled products" },
+  { key: "styled_variants", label: "Styled variants" },
+  { key: "bundles", label: "Bundle offers" },
+  { key: "services", label: "Services" },
 ];
 
 const fmtNgn = (n: number | null | undefined) =>
@@ -58,6 +68,25 @@ const fmtUsd = (n: number | null | undefined) =>
         maximumFractionDigits: 2,
       })}`;
 
+/** "1 – 30 Nov 2026", or the raw dates while they're half-filled. */
+function periodLabel(start: string, end: string) {
+  try {
+    return `${formatDate(start)} → ${formatDate(end)}`;
+  } catch {
+    return `${start} → ${end}`;
+  }
+}
+
+/** Today and one month out, as the `yyyy-mm-dd` a date input wants. */
+function defaultPeriod(): { start: string; end: string } {
+  const now = new Date();
+  const start = now.toISOString().slice(0, 10);
+  const end = new Date(now.getTime() + 30 * 24 * 60 * 60 * 1000)
+    .toISOString()
+    .slice(0, 10);
+  return { start, end };
+}
+
 export function TemporaryDiscountModal({
   open,
   onClose,
@@ -65,307 +94,347 @@ export function TemporaryDiscountModal({
   open: boolean;
   onClose: () => void;
 }) {
-  const status = useTemporaryDiscountPricing();
+  const status = useTemporaryDiscount();
   const preview = useTemporaryDiscountPreview();
   const apply = useApplyTemporaryDiscount();
   const undo = useUndoTemporaryDiscount();
-  const decide = useDecideTemporaryDiscountChange();
-  const isCeo = useAuthStore((st) => st.user?.isCeo ?? false);
-  const pending = status.data?.pending_request ?? null;
 
-  const [discountType, setDiscountType] = useState<TemporaryDiscountType>("amount");
+  const initial = useMemo(defaultPeriod, []);
+  const [discountType, setDiscountType] =
+    useState<TemporaryDiscountType>("percentage");
   const [value, setValue] = useState("");
-  const [rounding, setRounding] = useState<TemporaryDiscountRounding>("exact");
-  const [periodStart, setPeriodStart] = useState<string | null>(null);
-  const [periodEnd, setPeriodEnd] = useState<string | null>(null);
+  const [rounding, setRounding] =
+    useState<TemporaryDiscountRounding>("exact");
+  const [periodStart, setPeriodStart] = useState(initial.start);
+  const [periodEnd, setPeriodEnd] = useState(initial.end);
   const [confirm, setConfirm] = useState(false);
 
-  const lastRun =
-    status.data?.last_run && !status.data.last_run.is_undone
-      ? status.data.last_run
-      : null;
+  const active = status.data?.active ?? null;
+  const fxRate = status.data?.fx_rate ?? null;
 
-  const rateNum = Number(value);
-  const rateValid = value.trim() !== "" && Number.isFinite(rateNum) && rateNum > 0;
-  const periodValid = periodStart != null && periodEnd != null && new Date(periodEnd) > new Date(periodStart);
+  const valueNum = Number(value);
+  const valueValid =
+    value.trim() !== "" &&
+    Number.isFinite(valueNum) &&
+    valueNum > 0 &&
+    (discountType === "percentage" ? valueNum < 100 : true);
+  const periodValid =
+    !!periodStart && !!periodEnd && periodEnd > periodStart;
+  const canPreview = valueValid && periodValid && !active;
 
-  // The preview is "fresh" only while it matches the current inputs
+  // A preview is only trustworthy while it still matches the inputs on screen.
   const previewFresh =
     preview.data != null &&
     preview.data.discount_type === discountType &&
-    preview.data.value === rateNum &&
-    preview.data.rounding === rounding &&
-    preview.data.period_start === periodStart &&
-    preview.data.period_end === periodEnd;
+    preview.data.value === valueNum &&
+    preview.data.rounding === rounding;
 
   const counts = preview.data?.counts ?? status.data?.counts ?? null;
-  const applied =
-    apply.data?.status === "applied"
-      ? apply.data
-      : decide.data?.status === "applied"
-        ? decide.data
-        : null;
-  const requested = apply.data?.status === "pending_approval" ? apply.data : null;
-  const rejected = decide.data?.status === "rejected";
-  const appliedOk = !!(applied || requested || rejected);
-  const blockedByPending = !!pending && !appliedOk;
 
   const footer = useMemo(
     () => (
       <>
         <Button variant="ghost" onClick={onClose}>
-          {appliedOk ? "Done" : "Cancel"}
+          {apply.isSuccess ? "Done" : "Cancel"}
         </Button>
-        {!appliedOk && !blockedByPending && (
+        {!active && (
           <Button
             variant="primary"
             icon={
-              isCeo ? (
-                <DollarSign className="w-4 h-4" />
+              apply.isPending ? (
+                <RefreshCw className="w-4 h-4 animate-spin" />
               ) : (
-                <Send className="w-4 h-4" />
+                <TrendingDown className="w-4 h-4" />
               )
             }
-            disabled={!rateValid || !periodValid || !previewFresh || !confirm || apply.isPending}
-            onClick={() => {
-              apply.mutate(
-                { discount_type: discountType, value: rateNum, rounding, period_start: periodStart!, period_end: periodEnd! },
-                { onSuccess: () => setConfirm(false) },
-              );
-            }}
+            disabled={!canPreview || !confirm || apply.isPending}
+            onClick={() =>
+              apply.mutate({
+                discount_type: discountType,
+                value: valueNum,
+                rounding,
+                period_start: `${periodStart}T00:00:00`,
+                period_end: `${periodEnd}T23:59:59`,
+              })
+            }
           >
-            {apply.isPending
-              ? isCeo
-                ? "Applying…"
-                : "Sending…"
-              : isCeo
-                ? "Apply discount"
-                : "Request approval"}
+            {apply.isPending ? "Applying…" : "Apply discount"}
           </Button>
         )}
       </>
     ),
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-    [appliedOk, blockedByPending, isCeo, rateValid, periodValid, previewFresh, confirm, apply.isPending],
+    [
+      active,
+      apply,
+      canPreview,
+      confirm,
+      discountType,
+      onClose,
+      periodEnd,
+      periodStart,
+      rounding,
+      valueNum,
+    ],
   );
 
   return (
     <Modal
       open={open}
       onClose={onClose}
+      title="Temporary discount"
       size="lg"
-      title="Temporary Discount"
       footer={footer}
     >
-      {applied ? (
-        <AppliedPanel
-          rowsChanged={applied.rows_changed}
-          discount_type={applied.discount_type}
-          value={applied.value}
-          period_start={applied.period_start}
-          period_end={applied.period_end}
-          canUndo={isCeo}
-          onUndo={() => undo.mutate()}
+      {status.isLoading ? (
+        <div className="py-10 text-center text-[12.5px] text-text-faint">
+          Loading…
+        </div>
+      ) : active ? (
+        <ActivePanel
+          run={active}
+          onUndo={() => undo.mutate({ discount_id: active.discount_id })}
           undoing={undo.isPending}
           undone={undo.isSuccess}
         />
-      ) : requested ? (
-        <RequestedPanel rate={requested.value} periodStart={requested.period_start} periodEnd={requested.period_end} />
-      ) : rejected ? (
-        <div className="py-2 text-[13px] text-text-muted flex items-center gap-2">
-          <X className="w-4 h-4 text-danger" />
-          Discount change rejected — nothing was changed.
-        </div>
-      ) : blockedByPending ? (
-        <PendingPanel
-          request={pending!}
-          isCeo={isCeo}
-          deciding={decide.isPending}
-          failed={decide.isError}
-          onDecide={(decision) =>
-            decide.mutate({ instance_id: pending!.instance_id, decision })
-          }
-        />
       ) : (
         <div className="space-y-5">
-          {/* Last applied banner */}
-          {lastRun && (
-            <div className="text-[12px] text-text-muted flex items-center gap-1.5">
-              <TrendingUp className="w-3.5 h-3.5 text-accent-glow" />
-              Last applied{" "}
-              <span className="font-mono text-text-primary">
-                {lastRun.discount_type === "percentage" ? `${lastRun.value}%` : `₦${Number(lastRun.value).toLocaleString()}`}
-              </span>{" "}
-              ·{" "}
-              {formatDate(lastRun.applied_at)}
-              {lastRun.applied_by_email ? ` · ${lastRun.applied_by_email}` : ""}
+          {!fxRate && (
+            <div className="flex items-start gap-2 rounded-[11px] border border-warning/40 bg-warning/10 p-3 text-[12.5px]">
+              <AlertTriangle className="w-4 h-4 text-warning shrink-0 mt-0.5" />
+              <p className="text-text-primary">
+                No USD exchange rate is set for this brand. A temporary discount
+                is derived from it — set one in <b>Catalogue → Config → Apply USD
+                exchange rate</b> first.
+              </p>
             </div>
           )}
 
-          {/* Period, Type, Value, Rounding */}
-          <div className="flex flex-wrap items-end gap-3">
-            <div className="w-[200px]">
-              <label className="micro block mb-1">Discount Period</label>
-              <div className="flex gap-2">
-                <DatePicker
+          {/* Period */}
+          <div>
+            <label className="micro block mb-1.5">Discount period</label>
+            <div className="flex flex-wrap items-end gap-3">
+              <div className="w-[190px]">
+                <label className="text-[11.5px] text-text-faint block mb-1">
+                  Starts
+                </label>
+                <input
+                  type="date"
                   value={periodStart}
-                  onChange={setPeriodStart}
-                  placeholder="Start date"
-                />
-                <DatePicker
-                  value={periodEnd}
-                  onChange={setPeriodEnd}
-                  placeholder="End date"
+                  onChange={(e) => setPeriodStart(e.target.value)}
+                  className={dateCls}
                 />
               </div>
+              <div className="w-[190px]">
+                <label className="text-[11.5px] text-text-faint block mb-1">
+                  Ends
+                </label>
+                <input
+                  type="date"
+                  value={periodEnd}
+                  min={periodStart || undefined}
+                  onChange={(e) => setPeriodEnd(e.target.value)}
+                  className={dateCls}
+                />
+              </div>
+              {periodValid && (
+                <p className="text-[11.5px] text-text-faint flex items-center gap-1.5 pb-3">
+                  <Clock className="w-3.5 h-3.5" />
+                  Sale prices show from {formatDate(periodStart)} until the end of{" "}
+                  {formatDate(periodEnd)}, then revert automatically.
+                </p>
+              )}
             </div>
+            {!periodValid && (periodStart || periodEnd) && (
+              <p className="text-[11.5px] text-danger mt-1">
+                The period must end after it starts.
+              </p>
+            )}
+          </div>
+
+          {/* Type, value, rounding */}
+          <div className="flex flex-wrap items-end gap-3">
             <div className="w-[200px]">
-              <label className="micro block mb-1">Reduction Type</label>
+              <label className="micro block mb-1">Reduction type</label>
               <Select
                 value={discountType}
-                onChange={setDiscountType}
+                onChange={(v) => {
+                  setDiscountType(v);
+                  setConfirm(false);
+                }}
                 options={DISCOUNT_TYPE_OPTIONS}
               />
             </div>
             <div className="w-[200px]">
-              <label className="micro block mb-1">{discountType === "percentage" ? "Percent (%)" : "Amount (₦)"}</label>
+              <label className="micro block mb-1">
+                {discountType === "percentage" ? "Percent off" : "Amount off (₦)"}
+              </label>
               <NumberField
                 value={value}
-                onChange={setValue}
+                onChange={(v) => {
+                  setValue(v);
+                  setConfirm(false);
+                }}
                 suffix={discountType === "percentage" ? "%" : "₦"}
                 placeholder={discountType === "percentage" ? "e.g. 10" : "e.g. 40000"}
               />
             </div>
             <div className="w-[200px]">
-              <label className="micro block mb-1">USD Rounding</label>
-              <Select
-                value={rounding}
-                onChange={setRounding}
-                options={ROUNDING_OPTIONS}
-              />
+              <label className="micro block mb-1">USD rounding</label>
+              <Select value={rounding} onChange={setRounding} options={ROUNDING_OPTIONS} />
             </div>
-            <Button
-              variant="secondary"
-              icon={<RefreshCw className="w-3.5 h-3.5" />}
-              disabled={!rateValid || !periodValid || preview.isPending}
-              onClick={() => {
-                preview.mutate({ discount_type: discountType, value: rateNum, rounding, period_start: periodStart!, period_end: periodEnd! });
-              }}
-            >
-              {preview.isPending ? "Calculating…" : "Preview"}
-            </Button>
+            {fxRate && (
+              <p className="text-[11.5px] text-text-faint pb-3">
+                Deriving at <span className="font-mono">₦{fxRate.toLocaleString()}/$1</span>
+              </p>
+            )}
           </div>
 
-          {/* Market-rate hint (if applicable) */}
-          {/* Note: The exchange rate is already in the config, but we can show the current rate */}
-          {status.data?.config?.usd_fx_rate != null && (
-            <div className="text-[12px] text-text-muted">
-              Current FX rate ≈{" "}
-              <span className="font-mono text-accent-glow">{status.data.config.usd_fx_rate}/$1</span>
-              {" "}— used for conversion.
-            </div>
-          )}
-
-          {/* Soft warning */}
-          <div className="rounded-[12px] border border-warn/30 bg-warn/[0.06] p-3.5 flex gap-2.5">
-            <AlertTriangle className="w-4 h-4 text-warn shrink-0 mt-0.5" />
-            <div className="text-[12.5px] text-text-muted space-y-1">
-              <p>
-                This <strong>overwrites every product price</strong> in the catalogue (styled products) from its current value — including any you set by hand.
-              </p>
-              <p className="text-[11.5px] text-text-faint">
-                Scope: styled products. The discount is temporary and will revert at the end of the period.
-              </p>
-            </div>
-          </div>
-
-          {/* Counts */}
-          {counts && (
-            <div className="text-[12.5px] text-text-muted">
-              <span className="font-display text-text-primary text-[15px]">
-                {counts.total.toLocaleString()}
-              </span>{" "}
-              product price fields will be recomputed
-              {previewFresh
-                ? ` for the period ${formatDate(periodStart!)} to ${formatDate(periodEnd!)}.`
-                : " — preview to see the new figures."}
-            </div>
-          )}
-
-          {/* Preview sample */}
-          {previewFresh && preview.data!.sample.length > 0 && (
-            <div className="rounded-[12px] border border-line overflow-hidden">
-              <div className="px-3.5 py-2 text-[11px] text-text-faint border-b hairline">
-                Sample — new prices during discount period
-              </div>
-              <div className="overflow-x-auto">
-                <table className="w-full min-w-[420px] text-[12.5px]">
-                  <tbody>
-                    {preview.data!.sample.map((s, i) => (
-                      <tr key={i} className="border-b hairline last:border-0">
-                        <td className="px-3.5 py-2 max-w-[260px]">
-                          <ExpandableText
-                            text={s.name}
-                            className="text-[12.5px]"
-                          />
-                        </td>
-                        <td className="px-2 py-2 text-right text-text-muted">
-                          {fmtNgn(s.ngn)}
-                        </td>
-                        <td className="px-2 py-2 text-center text-text-faint">→</td>
-                        <td className="px-3.5 py-2 text-right">
-                          <span className="font-display text-text-primary">
-                            {fmtUsd(s.new_usd)}
-                          </span>
-                          {s.current_usd != null &&
-                            s.current_usd !== s.new_usd && (
-                              <span className="block font-mono text-[10px] text-text-faint line-through">
-                                {fmtUsd(s.current_usd)}
-                              </span>
-                            )}
-                        </td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
-              </div>
-            </div>
-          )}
-
-          {preview.isError && (
-            <p className="text-[12.5px] text-danger">
-              Couldn’t build the preview. Check the inputs and try again.
+          {discountType === "amount" && valueValid && (
+            <p className="text-[11.5px] text-text-faint flex items-start gap-1.5">
+              <Info className="w-3.5 h-3.5 mt-0.5 shrink-0" />
+              <span>
+                ₦{valueNum.toLocaleString()} comes off every price at the same
+                exchange rate. Products priced at or below that are left alone —
+                a discount never makes an item free.
+              </span>
             </p>
           )}
 
-          {/* Confirm gate */}
-          <label
-            className={`flex items-start gap-2.5 rounded-[11px] border p-3 cursor-pointer transition-colors ${
-              confirm ? "border-accent/50 bg-accent/[0.05]" : "border-line"
-            } ${!previewFresh ? "opacity-50 pointer-events-none" : ""}`}
-          >
-            <input
-              type="checkbox"
-              checked={confirm}
-              disabled={!previewFresh}
-              onChange={(e) => setConfirm(e.target.checked)}
-              className="mt-0.5 accent-[var(--accent)] w-4 h-4"
-            />
-            <span className="text-[12.5px] text-text-muted">
-              I understand this applies the <strong>temporary discount</strong> to all styled products, and have reviewed the preview.
-              {!isCeo && (
-                <span className="block text-[11.5px] text-text-faint mt-0.5">
-                  The CEO approves discount changes — this sends them the request;
-                  nothing changes until they approve.
+          {discountType === "percentage" && value.trim() !== "" && !valueValid && (
+            <p className="text-[11.5px] text-danger">
+              A percentage reduction must be above 0 and below 100.
+            </p>
+          )}
+
+          {/* Preview */}
+          <div className="flex items-center gap-2">
+            <Button
+              size="sm"
+              variant="ghost"
+              icon={
+                <RefreshCw
+                  className={
+                    preview.isPending
+                      ? "w-3.5 h-3.5 animate-spin"
+                      : "w-3.5 h-3.5"
+                  }
+                />
+              }
+              disabled={!canPreview || preview.isPending}
+              onClick={() =>
+                preview.mutate({
+                  discount_type: discountType,
+                  value: valueNum,
+                  rounding,
+                  period_start: `${periodStart}T00:00:00`,
+                  period_end: `${periodEnd}T23:59:59`,
+                })
+              }
+            >
+              Preview
+            </Button>
+            {preview.isError && (
+              <span className="text-[11.5px] text-danger">
+                {preview.error instanceof Error
+                  ? preview.error.message
+                  : "Could not build a preview."}
+              </span>
+            )}
+          </div>
+
+          {previewFresh && preview.data && (
+            <div className="space-y-3">
+              <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-[12px] text-text-muted">
+                <span>
+                  <span className="font-mono text-text-primary">
+                    {preview.data.counts.total.toLocaleString()}
+                  </span>{" "}
+                  price field{preview.data.counts.total === 1 ? "" : "s"} change
                 </span>
+                {preview.data.excluded_count > 0 && (
+                  <span className="text-warning">
+                    {preview.data.excluded_count} product
+                    {preview.data.excluded_count === 1 ? "" : "s"} excluded
+                    (priced at or below the amount)
+                  </span>
+                )}
+              </div>
+
+              {counts && (
+                <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
+                  {SECTION_LABELS.filter((s) => Number(counts[s.key] ?? 0) > 0).map(
+                    (s) => (
+                      <div
+                        key={String(s.key)}
+                        className="rounded-[10px] border border-line px-2.5 py-2"
+                      >
+                        <div className="text-[11px] text-text-faint">{s.label}</div>
+                        <div className="text-[13px] font-mono text-text-primary">
+                          {Number(counts[s.key]).toLocaleString()}
+                        </div>
+                      </div>
+                    ),
+                  )}
+                </div>
               )}
-            </span>
-          </label>
+
+              {preview.data.sample.length > 0 && (
+                <div className="rounded-[11px] border border-line overflow-hidden">
+                  <table className="w-full text-[12px]">
+                    <thead className="bg-text-primary/[0.03] text-text-faint">
+                      <tr>
+                        <th className="text-left font-medium px-3 py-2">Product</th>
+                        <th className="text-right font-medium px-3 py-2">₦ price</th>
+                        <th className="text-right font-medium px-3 py-2">Now</th>
+                        <th className="text-right font-medium px-3 py-2">During sale</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {preview.data.sample.map((s) => (
+                        <tr key={s.name} className="border-t border-line">
+                          <td className="px-3 py-2 text-text-primary truncate max-w-[220px]">
+                            {s.name}
+                          </td>
+                          <td className="px-3 py-2 text-right font-mono text-text-muted">
+                            {fmtNgn(s.ngn)}
+                          </td>
+                          <td className="px-3 py-2 text-right font-mono text-text-muted">
+                            {fmtUsd(s.current_usd)}
+                          </td>
+                          <td className="px-3 py-2 text-right font-mono text-success">
+                            {s.excluded ? "unchanged" : fmtUsd(s.new_usd)}
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              )}
+
+              <label className="flex items-start gap-2 text-[12.5px] text-text-muted cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={confirm}
+                  onChange={(e) => setConfirm(e.target.checked)}
+                  className="mt-0.5"
+                />
+                <span>
+                  I understand every in-scope USD selling price changes now, and
+                  reverts to exactly today's prices at the end of the period.
+                </span>
+              </label>
+            </div>
+          )}
 
           {apply.isError && (
-            <p className="text-[12.5px] text-danger">
-              The discount application failed and nothing was changed. Please try again.
-            </p>
+            <div className="flex items-start gap-2 rounded-[11px] border border-danger/40 bg-danger/10 p-3 text-[12.5px]">
+              <AlertTriangle className="w-4 h-4 text-danger shrink-0 mt-0.5" />
+              <span className="text-text-primary">
+                {apply.error instanceof Error
+                  ? apply.error.message
+                  : "Could not apply the discount."}
+              </span>
+            </div>
           )}
         </div>
       )}
@@ -373,145 +442,83 @@ export function TemporaryDiscountModal({
   );
 }
 
-/** The request is with the CEO — nothing has changed yet. */
-function RequestedPanel({ rate, periodStart, periodEnd }: { rate: number; periodStart: string; periodEnd: string }) {
-  return (
-    <div className="flex items-center gap-3 py-2">
-      <div className="grid place-items-center w-11 h-11 rounded-full bg-info/15 text-info shrink-0">
-        <Send className="w-5 h-5" />
-      </div>
-      <div>
-        <h3 className="font-display text-[16px]">Sent to the CEO for approval</h3>
-        <p className="text-[12.5px] text-text-muted">
-          <span className="font-mono">{rate}% or ₦{rate}</span>{" "}
-          discount is waiting for approval. Prices don't change until it’s approved.
-          Period: {formatDate(periodStart)} to {formatDate(periodEnd)}.
-        </p>
-      </div>
-    </div>
-  );
-}
+const dateCls =
+  "w-full h-[42px] px-[13px] rounded-[11px] bg-text-primary/[0.04] border border-line text-text-primary outline-none transition-colors focus:border-accent/50";
 
-/** A rate change is waiting: the CEO decides it here; anyone else waits. */
-function PendingPanel({
-  request,
-  isCeo,
-  deciding,
-  failed,
-  onDecide,
-}: {
-  request: TemporaryDiscountRateChangeRequest;
-  isCeo: boolean;
-  deciding: boolean;
-  failed: boolean;
-  onDecide: (decision: "approve" | "reject") => void;
-}) {
-  return (
-    <div className="space-y-4 py-1">
-      <div className="rounded-[12px] border border-info/30 bg-info/[0.06] p-3.5 flex gap-2.5">
-        <Clock className="w-4 h-4 text-info shrink-0 mt-0.5" />
-        <div className="text-[12.5px] text-text-muted space-y-1">
-          <p>
-            <span className="font-mono">{request.value}% or ₦{request.value}</span>{" "}
-            discount was requested
-            {request.requested_by_email ? ` by ${request.requested_by_email}` : ""} on{" "}
-            {formatDate(request.requested_at)}
-            . Period: {formatDate(request.period_start)} to {formatDate(request.period_end)}.
-          </p>
-          <p className="text-[11.5px] text-text-faint">
-            {isCeo
-              ? "Approving applies the discount to every styled product price and makes it active for the period. It reverts automatically at the end."
-              : "It’s waiting for the CEO. Another change can’t be requested until this one is approved or rejected."}
-          </p>
-        </div>
-      </div>
-      {isCeo && (
-        <div className="flex items-center gap-2">
-          <Button
-            variant="primary"
-            icon={<Check className="w-4 h-4" />}
-            disabled={deciding}
-            onClick={() => onDecide("approve")}
-          >
-            {deciding ? "Working…" : "Approve & apply"}
-          </Button>
-          <Button
-            variant="ghost"
-            icon={<X className="w-4 h-4" />}
-            disabled={deciding}
-            onClick={() => onDecide("reject")}
-          >
-            Reject
-          </Button>
-        </div>
-      )}
-      {failed && (
-        <p className="text-[12.5px] text-danger">
-          That didn’t go through and nothing was changed. Please try again.
-        </p>
-      )}
-    </div>
-  );
-}
-
-/** A discount change was applied. */
-function AppliedPanel({
-  rowsChanged,
-  discount_type,
-  value,
-  period_start,
-  period_end,
-  canUndo,
+/** The live window: what is discounted, until when, and the way out. */
+function ActivePanel({
+  run,
   onUndo,
   undoing,
   undone,
 }: {
-  rowsChanged: number;
-  discount_type: TemporaryDiscountType;
-  value: number;
-  period_start: string;
-  period_end: string;
-  canUndo: boolean;
+  run: TemporaryDiscountRun;
   onUndo: () => void;
   undoing: boolean;
   undone: boolean;
 }) {
+  const reduction =
+    run.discount_type === "percentage"
+      ? `${run.value}% off`
+      : `₦${Number(run.value).toLocaleString()} off`;
+
   return (
-    <div className="space-y-4 py-2">
-      <div className="flex items-center gap-3">
+    <div className="space-y-4 py-1">
+      <div className="flex items-start gap-3">
         <div className="grid place-items-center w-11 h-11 rounded-full bg-success/15 text-success shrink-0">
-          <Check className="w-5 h-5" />
+          {run.discount_type === "percentage" ? (
+            <Percent className="w-5 h-5" />
+          ) : (
+            <DollarSign className="w-5 h-5" />
+          )}
         </div>
         <div>
-          <h3 className="font-display text-[16px]">Temporary discount applied</h3>
+          <h3 className="font-display text-[16px]">
+            {undone ? "Discount ended — prices restored" : "Discount running"}
+          </h3>
           <p className="text-[12.5px] text-text-muted">
-            {rowsChanged.toLocaleString()} price field
-            {rowsChanged === 1 ? "" : "s"} updated for the period {formatDate(period_start)} to {formatDate(period_end)}.
-            Discount: {discount_type === "percentage" ? `${value}%` : `₦${value}`}.
+            <span className="font-mono text-text-primary">{reduction}</span> for{" "}
+            {periodLabel(run.period_start, run.period_end)} ·{" "}
+            {run.rows_changed.toLocaleString()} price field
+            {run.rows_changed === 1 ? "" : "s"} reduced
+            {run.applied_by_email ? ` · applied by ${run.applied_by_email}` : ""}
           </p>
         </div>
       </div>
 
+      <div className="flex items-center gap-1.5 text-[11.5px] text-text-faint">
+        <Hourglass className="w-3.5 h-3.5" />
+        Prices revert on their own at the end of the period
+        {run.styled_ids?.length
+          ? ` — scoped to ${run.styled_ids.length} styled product${
+              run.styled_ids.length === 1 ? "" : "s"
+            }`
+          : " — across the whole catalogue"}
+        .
+      </div>
+
       {undone ? (
-        <div className="rounded-[11px] border border-line p-3 text-[12.5px] text-text-muted flex items-center gap-2">
-          <Undo2 className="w-4 h-4 text-accent-glow" />
-          Reverted — prices restored to their previous values.
-        </div>
-      ) : canUndo ? (
-        <div className="rounded-[11px] border border-line p-3 flex items-center justify-between gap-3">
-          <span className="text-[12.5px] text-text-muted">
-            Changed your mind? Restore the previous prices.
-          </span>
+        <p className="text-[12.5px] text-success">
+          Every price is back to its pre-sale value.
+        </p>
+      ) : (
+        <div className="flex items-center gap-2">
           <Button
-            variant="secondary"
-            icon={<Undo2 className="w-3.5 h-3.5" />}
+            variant="ghost"
+            icon={
+              undoing ? (
+                <RefreshCw className="w-4 h-4 animate-spin" />
+              ) : (
+                <Undo2 className="w-4 h-4" />
+              )
+            }
             disabled={undoing}
             onClick={onUndo}
           >
-            {undoing ? "Undoing…" : "Undo this apply"}
+            {undoing ? "Restoring…" : "End now and restore prices"}
           </Button>
         </div>
-      ) : null}
+      )}
     </div>
   );
 }

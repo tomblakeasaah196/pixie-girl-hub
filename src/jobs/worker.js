@@ -27,6 +27,7 @@
  *   every 1m         — HR clock-out reminders (−5 / at / +5 min of close time)
  *   every 30m        — Webhook replay sweep (H-4 — re-drive stuck webhooks)
  *   every 10m        — Nomba ledger reconciliation (pull-based webhook safety net)
+ *   every 5m         — Temporary discount expiry (restore sale prices at period end)
  *   daily 03:00      — Soft-FK reconciliation sweep (F-13)
  *   daily 03:30      — Catalogue Trash purge (15-day grace window)
  *   Sun 02:00        — GeoLite2-Country database auto-update (MaxMind)
@@ -418,6 +419,14 @@ async function startWorkers() {
   // it does, DMs, app-reply echoes, ticks or badges silently stop syncing.
   scheduleCron("ig-echo-watchdog", "40 * * * *", runIgEchoSubscriptionWatchdog);
   scheduleCron("soft-fk-reconciliation", "0 3 * * *", runSoftFkReconciliation);
+  // Every 5 minutes — end any temporary discount whose period has closed and
+  // restore the snapshotted sale prices. The read path also reverts lazily, so
+  // this is the backstop that stops the DATABASE carrying a dead sale.
+  scheduleCron(
+    "temporary-discount-expiry",
+    "*/5 * * * *",
+    require("./schedulers/temporary-discount").runTemporaryDiscountSweep,
+  );
   // Daily 03:30 — purge catalogue Trash past its 15-day grace window.
   scheduleCron("catalogue-trash-purge", "30 3 * * *", runCatalogueTrashPurge);
   scheduleCron(

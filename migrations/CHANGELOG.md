@@ -11,6 +11,40 @@ patches; only the in-order `.sql` files.
 
 ---
 
+## 2026-11-08 — Temporary discount on USD selling prices
+
+**Source:** Owner directive — *"pick a period, then percentage reduction or
+amount reduction. Every product's amount reduces by that amount, using the
+exchange rate in config. Store it in the DB and revert at the end of the
+period."* No approval step: this is a merchandising action, gated by
+`catalogue:edit`.
+
+**Files:** `template/000102_business_temporary_discount.sql.template` (new,
+per-brand), `000398_business_temporary_discount.sql` (new, both schemas).
+
+New table `catalogue_temporary_discounts` — one row per applied discount, with
+the parameters (type, value, rounding, the FX rate it derived from), the period,
+and a `snapshot` of every prior USD selling price it changed. Ending a window
+restores that snapshot verbatim, so a price someone negotiated by hand comes
+back as negotiated rather than as whatever `ngn / rate` happens to give today.
+
+A partial unique index (`WHERE status = 'active'`) enforces one live discount
+per brand, so two simultaneous Applies cannot both win; closing a run is
+guarded on `status = 'active'` so the cron sweep, a lazy read-path revert and a
+manual Undo racing each other still restore the prices exactly once.
+
+Scope is the five SELLING-price tables only (`product_variants`,
+`styled_products`, `styled_product_variants`, `bundle_offers`,
+`service_offerings`). The three premium ladders (`styled_size_tiers`,
+`styled_lace_sizes`, `styled_product_colours`) are deliberately NOT discounted
+— a sale moves what a customer pays, not the ladder's composition — and they
+are brand-global anyway, so they cannot be scoped to a set of styled products.
+
+The template drops its trigger before recreating it: `CREATE TRIGGER` has no
+`IF NOT EXISTS`, and the repair pass re-runs templates.
+
+---
+
 ## 2026-09-29 — Partial payment unlocks Stylist Studio + draws stock at once
 
 **Source:** Owner directive — "once an order is even partially paid not only

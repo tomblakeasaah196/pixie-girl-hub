@@ -1,0 +1,125 @@
+-- ============================================================
+-- TEMPLATE 000102 — Temporary discount on USD selling prices
+-- Pixie Girl Hub · JBS Praxis · Catalogue → Styled tab
+--
+-- Substitute {{BUSINESS}} with the brand schema (pixiegirl / faitlynhair).
+-- Applied to NEW brands by bootstrap and to EXISTING brands by
+-- repair-business-schema.js (and migration 000398). The sentinel is the FIRST
+-- CREATE TABLE below — catalogue_temporary_discounts — so the whole file runs
+-- once and is skipped on every later repair.
+--
+-- WHY (owner directive, Nov 2026): "pick a period, then percentage reduction
+-- or amount reduction. Every product's amount reduces by that amount, using
+-- the exchange rate in config. Store it in the DB and revert at the end of the
+-- period." A sale window, entered once, that ends by itself — no approval
+-- step, no one remembering to put the prices back.
+--
+-- HOW IT WORKS
+--   A run reprices the USD selling columns from a REDUCED rate, reusing the
+--   exact derivation the "Apply USD exchange rate" tool already uses
+--   (usd = ngn / rate, template 000061):
+--
+--     percentage p%      → rate = fx / (1 - p/100)
+--                          e.g. ngn 165,000, fx 1,650, 10% off → $100.00 → $90.00
+--     flat ₦ amount a    → rate = fx · ngn / (ngn - a)
+--                          (subtracts ₦a per unit at the same FX rate)
+--
+--   The prior USD values are snapshotted per row before the write — the SAME
+--   snapshot shape catalogue_usd_reprice_runs uses — so the end-of-period
+--   revert (and a manual Undo) put back the exact numbers that were there,
+--   including any price that was hand-edited and is not a clean ngn/rate.
+--   Nothing is recomputed on the way back.
+--
+--   Scope is the eight selling-price tables the reprice tool covers
+--   (product_variants, styled_products, styled_product_variants,
+--   styled_size_tiers, styled_lace_sizes, styled_product_colours,
+--   bundle_offers, service_offerings). Premiums are included so a discounted
+--   selling price stays internally consistent with its size/lace/colour
+--   premiums rather than dropping below them.
+--
+--   One live discount per brand at a time. It ends three ways, all idempotent
+--   and all safe to race:
+--     · the cron sweep (every 5 min) reverts once period_end has passed;
+--     · a lazy revert on the discounted read path (someone opens the modal or
+--       a price is priced after the window closed) — so the site is never
+--       showing a discount the books don't have;
+--     · a manual Undo while the window is still open (owner's call: "I changed
+--       my mind, put it back"), which restores the same snapshot early.
+--
+-- Money: all changes are USD column writes. NGN stays untouched — the NGN
+-- price is the anchor the derivation reads from.
+-- ============================================================
+
+-- ── 1. The discount runs (SENTINEL — first CREATE TABLE) ─────
+-- One row per applied discount. `snapshot` holds the prior USD values of every
+-- row the run changed, in the same shape catalogue_usd_reprice_runs uses
+-- ({ table, schema, pk, usd_cols, rows:[{pk, <col>: <prev>}] }), so revert is
+-- a set-based restore with no recomputation.
+CREATE TABLE IF NOT EXISTS {{BUSINESS}}.catalogue_temporary_discounts (
+  discount_id     UUID          PRIMARY KEY DEFAULT gen_random_uuid(),
+  -- 'percentage' (value = percent off) | 'amount' (value = ₦ off per unit).
+  discount_type   TEXT          NOT NULL
+                    CHECK (discount_type IN ('percentage','amount')),
+  value           NUMERIC(14,2) NOT NULL CHECK (value > 0),
+  -- 'exact' (2dp) | 'whole' (nearest $1) | 'ninety_nine' (.99 ending) —
+  -- identical to the FX reprice rounding, see 000061.
+  rounding        TEXT          NOT NULL DEFAULT 'exact'
+                    CHECK (rounding IN ('exact','whole','ninety_nine')),
+  -- The NGN-per-USD rate the discount was computed at (snapshotted, so the
+  -- row still explains itself after the config rate moves).
+  fx_rate         NUMERIC(14,4) NOT NULL CHECK (fx_rate > 0),
+  -- The effective derivation rate per column family, kept for the audit trail
+  -- and so the revert never needs to recompute: {"ngn": <rate>, "per_unit":
+  -- {"value": a}, "columns": {...}} style context is derivable from
+  -- discount_type/value/fx_rate, so this is informational only.
+  scope           JSONB         NOT NULL DEFAULT '{}'::jsonb,
+  -- Which styled products it covers. Empty array / NULL = ALL styled products.
+  styled_ids      UUID[],
+  period_start    TIMESTAMPTZ   NOT NULL,
+  period_end      TIMESTAMPTZ   NOT NULL,
+  CHECK (period_end > period_start),
+  rows_changed    INTEGER       NOT NULL DEFAULT 0,
+  -- Prior USD values for revert: see the header. '[]' when nothing changed.
+  snapshot        JSONB         NOT NULL DEFAULT '[]'::jsonb,
+  -- Per-section row counts the run touched (for the UI + audit).
+  counts          JSONB         NOT NULL DEFAULT '{}'::jsonb,
+  status          TEXT          NOT NULL DEFAULT 'active'
+                    CHECK (status IN ('active','ended','undone')),
+  revert_reason   TEXT          CHECK (revert_reason IN ('expired','manual')),
+  reverted_at     TIMESTAMPTZ,
+  reverted_by     UUID          REFERENCES shared.users (user_id) ON DELETE SET NULL,
+  applied_by      UUID          REFERENCES shared.users (user_id) ON DELETE SET NULL,
+  applied_at      TIMESTAMPTZ   NOT NULL DEFAULT now(),
+  updated_at      TIMESTAMPTZ   NOT NULL DEFAULT now()
+);
+
+-- CREATE TRIGGER has no IF NOT EXISTS, so drop first: this template must be
+-- genuinely re-runnable (a repair pass, or a brand bootstrapped twice).
+DROP TRIGGER IF EXISTS trg_{{BUSINESS}}_temporary_discounts_updated_at
+  ON {{BUSINESS}}.catalogue_temporary_discounts;
+CREATE TRIGGER trg_{{BUSINESS}}_temporary_discounts_updated_at
+  BEFORE UPDATE ON {{BUSINESS}}.catalogue_temporary_discounts
+  FOR EACH ROW EXECUTE FUNCTION shared.fn_set_updated_at();
+
+-- At most ONE active discount per brand. A partial unique index (not a
+-- constraint) so ended/undone history rows accumulate freely while two people
+-- clicking Apply at the same moment can never both win.
+CREATE UNIQUE INDEX IF NOT EXISTS uq_{{BUSINESS}}_temporary_discounts_active
+  ON {{BUSINESS}}.catalogue_temporary_discounts ((status))
+  WHERE status = 'active';
+
+CREATE INDEX IF NOT EXISTS idx_{{BUSINESS}}_temporary_discounts_applied
+  ON {{BUSINESS}}.catalogue_temporary_discounts (applied_at DESC);
+
+-- The cron sweep's query: active discounts whose window has closed.
+CREATE INDEX IF NOT EXISTS idx_{{BUSINESS}}_temporary_discounts_due
+  ON {{BUSINESS}}.catalogue_temporary_discounts (period_end)
+  WHERE status = 'active';
+
+-- ============================================================
+-- Verify (after substitution):
+--   SELECT to_regclass('{{BUSINESS}}.catalogue_temporary_discounts');  -- not null
+--   SELECT indexname FROM pg_indexes
+--     WHERE schemaname = '{{BUSINESS}}'
+--       AND tablename = 'catalogue_temporary_discounts';
+-- ============================================================

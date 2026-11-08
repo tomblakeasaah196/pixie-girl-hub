@@ -336,6 +336,11 @@ async function status({ client, brand }) {
 module.exports = {
   TABLES,
   roundExpr,
+  // Exported so temporary-discount.repo can reuse the EXACT same table list,
+  // schema resolution and row-scoping (base products only, brand-scoped
+  // services) instead of re-deriving it and drifting on the Care-SKU rule.
+  tableRef,
+  affectedWhere,
   counts,
   sampleStyled,
   applyAll,

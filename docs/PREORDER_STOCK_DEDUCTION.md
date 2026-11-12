@@ -169,3 +169,15 @@ on a manual run.
 | Deploy/backfill reconcile | `scripts/backfill-preorder-allocations.js` |
 | Fulfilment timestamps | `sales_orders.preorder_fulfilled_at`, `preorder_arrival_notified_at` (000097 / 000387) |
 | Run audit table | `shared.preorder_allocation_runs` (000388) |
+
+## When the order is changed before the stock arrives
+
+A pre-order changed (Sales → order → **Change Order**) to a product that is in
+stock stops being a pre-order immediately and fully — line and order flag,
+production window, shortfall note, campaign marker, customer wording, and on a
+paid order the cost booked for the unit that never arrived. It is **not**
+counted as a fulfilled pre-order, and when the original item later arrives the
+allocator never sees this order (it reads waiting lines only), so the units go
+to the next waiting customer or the shelf. Details:
+`docs/ORDER_AMENDMENTS.md` → "A pre-order swapped for an in-stock product
+clears *fully*".

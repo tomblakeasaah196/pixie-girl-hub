@@ -1743,10 +1743,20 @@ async function markOrderPreorder({
   min_weeks,
   max_weeks,
 }) {
+  // An order that was NOT waiting and now is starts a fresh pre-order cycle, so
+  // the previous cycle's fulfilment trace goes: leaving preorder_fulfilled_at /
+  // preorder_arrival_notified_at behind would have the order read "Customer
+  // notified on <old date>" while a new item is still being made, and would
+  // keep it in the Fulfilled pre-orders history while it is waiting again.
+  // (The right-hand `is_preorder` is the row's value BEFORE this update.)
   await ex(client)(
     `UPDATE ${t(brand, "sales_orders")}
         SET is_preorder = true, preorder_ready_by = $2,
-            preorder_min_weeks = $3, preorder_max_weeks = $4
+            preorder_min_weeks = $3, preorder_max_weeks = $4,
+            preorder_fulfilled_at = CASE WHEN is_preorder
+              THEN preorder_fulfilled_at ELSE NULL END,
+            preorder_arrival_notified_at = CASE WHEN is_preorder
+              THEN preorder_arrival_notified_at ELSE NULL END
       WHERE order_id = $1`,
     [order_id, ready_by, min_weeks, max_weeks],
   );

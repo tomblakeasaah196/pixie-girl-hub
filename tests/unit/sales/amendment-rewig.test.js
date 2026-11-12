@@ -76,6 +76,10 @@ jest.mock("../../../src/modules/sales/amendment.repo", () => ({
   })),
   bumpAmendmentCounters: jest.fn(async () => {}),
   refreshPreorderFlag: jest.fn(async () => false),
+  scrubPreorderResidue: jest.fn(async () => ({
+    internal_notes: false,
+    customer_notes: false,
+  })),
 }));
 
 jest.mock("../../../src/modules/stock/stock.service", () => ({
@@ -95,6 +99,7 @@ jest.mock("../../../src/modules/stock/stock.repo", () => ({
   outstandingReservationForOrder: jest.fn(),
   netSoldForOrder: jest.fn(),
   variantWithStockForProduct: jest.fn(),
+  getCostBasisForVariants: jest.fn(async () => new Map()),
 }));
 
 jest.mock("../../../src/modules/catalogue/styled_variants.repo", () => ({
@@ -141,6 +146,9 @@ const stockRepo = require("../../../src/modules/stock/stock.repo");
 const rewigRepo = require("../../../src/modules/catalogue/styled_variants.repo");
 const accountingRepo = require("../../../src/modules/accounting/accounting.repo");
 const serviceJobsRepo = require("../../../src/modules/service_jobs/service-jobs.repo");
+const accountingService = require("../../../src/modules/accounting/accounting.service");
+const outbox = require("../../../src/shared/outbox/outbox");
+const timelineRepo = require("../../../src/modules/sales/timeline.repo");
 const service = require("../../../src/modules/sales/amendment.service");
 
 const BRAND = "pixiegirl";
@@ -836,5 +844,161 @@ describe("a change that re-adds the same out-of-stock item", () => {
     expect(res.stock.preorder).toEqual([
       expect.objectContaining({ variant_id: VAR_S, quantity: 1 }),
     ]);
+  });
+});
+
+// ── Pre-order swapped for a product that IS on the shelf ─────
+//
+// The owner's scenario: she ordered a wig that was out of stock (pre-order),
+// and the next day the order is changed to a different wig that is in stock.
+// Every pre-order trait must come off — the lines, the order, the notes, the
+// customer's wording — and on a PAID order the cost booked at payment for the
+// unit that never arrived must be reversed, not left beside the new unit's.
+
+describe("a pre-order changed to an in-stock product stops being a pre-order everywhere", () => {
+  // The Medium is a different listing on the shelf; no sibling games.
+  const toInStock = () => world({ onHand: { [VAR_S]: 0, [VAR_M]: 2, [VAR_L]: 0 }, siblingList: [], donor: null });
+
+  test("unpaid: the new unit is held, the order flag and the notes are cleared, the customer is told the wait is over", async () => {
+    toInStock();
+    repo.findById.mockImplementation(async () =>
+      orderWithSThatPreordered({ is_preorder: true, preorder_ready_by: "2026-12-24" }),
+    );
+    const res = await amend({ ...SWAP_TO_M, notify_customer: true });
+
+    expect(reservedVariants()).toEqual([VAR_M]);
+    expect(res.stock.preorder).toEqual([]);
+    expect(amendRepo.refreshPreorderFlag).toHaveBeenCalledTimes(1);
+    expect(amendRepo.scrubPreorderResidue).toHaveBeenCalledWith(
+      expect.objectContaining({ brand: BRAND, id: "ord-1" }),
+    );
+    // Cleared fully — never written as a fulfilled pre-order.
+    const sqls = mockClient.query.mock.calls.map((c) => String(c[0]));
+    expect(sqls.some((q) => /preorder_fulfilled_at\s*=\s*now\(\)/.test(q))).toBe(false);
+
+    const amendment = amendRepo.insertAmendment.mock.calls[0][0].row;
+    expect(amendment.effects.preorder).toEqual(
+      expect.objectContaining({ was_preorder: true, is_preorder: false, cleared: true }),
+    );
+
+    const payload = outbox.enqueue.mock.calls[0][1].payload;
+    expect(payload.summary).toMatch(/Removed: Nala Sleek Bangs — Small ×1\./);
+    expect(payload.summary).toMatch(/no longer a production wait/);
+    const tl = timelineRepo.insert.mock.calls[0][0].event.customer_payload;
+    expect(tl.summary).toBe(payload.summary);
+  });
+
+  test("paid: the pre-order unit's cost booked at payment is reversed and the new unit's booked — not both", async () => {
+    toInStock();
+    accountingRepo.findEntryBySource.mockResolvedValue({ entry_id: "je-sale" });
+    repo.findById.mockImplementation(async () =>
+      orderWithSThatPreordered({
+        status: "paid",
+        amount_paid_ngn: "395000.00",
+        fully_paid_at: "2026-09-01T10:00:00Z",
+      }),
+    );
+
+    const res = await amend();
+
+    expect(stockService.deductForSale.mock.calls.map((c) => c[0].variant_id)).toEqual([VAR_M]);
+    // Nothing went back on the shelf — the Small never left it.
+    expect(stockService.returnFromSale).not.toHaveBeenCalled();
+    expect(res.stock.cogs_added_ngn).toBe("150000.00");
+    expect(res.stock.cogs_reversed_ngn).toBe("150000.00");
+    expect(res.stock.cogs_reversed).toEqual([{ variant_id: VAR_S, quantity: 1 }]);
+
+    const lines = accountingService.postEntry.mock.calls[0][0].lines;
+    const sum = (code, side) =>
+      lines
+        .filter((l) => l.account_code === code && l[side])
+        .reduce((n, l) => n + Number(l[side]), 0);
+    const { ACCOUNTS } = require("../../../src/modules/accounting/posting-map");
+    // Net COGS on the swap is zero: same-cost wig out, same-cost wig in.
+    expect(sum(ACCOUNTS.COGS, "debit_ngn") - sum(ACCOUNTS.COGS, "credit_ngn")).toBe(0);
+    expect(sum(ACCOUNTS.INVENTORY_FG, "debit_ngn") - sum(ACCOUNTS.INVENTORY_FG, "credit_ngn")).toBe(0);
+  });
+
+  test("paid: a line the allocator already drew is returned to stock, not cost-reversed a second time", async () => {
+    toInStock();
+    accountingRepo.findEntryBySource.mockResolvedValue({ entry_id: "je-sale" });
+    const order = orderWithSThatPreordered({
+      status: "paid",
+      amount_paid_ngn: "395000.00",
+      fully_paid_at: "2026-09-01T10:00:00Z",
+    });
+    order.lines[0].is_preorder = false; // fulfilled when its stock arrived
+    repo.findById.mockImplementation(async () => order);
+    sold[VAR_S] = 1;
+
+    const res = await amend();
+
+    expect(stockService.returnFromSale).toHaveBeenCalledTimes(1);
+    expect(res.stock.cogs_reversed_ngn).toBe("0.00");
+  });
+
+  test("paid: topping up a pre-order line books cost only for the extra unit", async () => {
+    // Pre-ordered one Medium, paid; Mediums are now in. She wants two. The
+    // first unit's cost was booked at payment — only the second is new.
+    const order = orderWithSThatPreordered({
+      status: "paid",
+      amount_paid_ngn: "395000.00",
+      fully_paid_at: "2026-09-01T10:00:00Z",
+    });
+    order.lines[0] = { ...order.lines[0], variant_id: VAR_M, product_id: PROD_M };
+    repo.findById.mockImplementation(async () => order);
+    accountingRepo.findEntryBySource.mockResolvedValue({ entry_id: "je-sale" });
+    world({ onHand: { [VAR_M]: 2, [VAR_L]: 0 }, siblingList: [], donor: null });
+
+    const res = await amend({
+      lines: [{ line_id: "line-S", quantity: 2, unit_price_ngn: 395000 }],
+      reason: "She wants two",
+      reason_category: "customer_change",
+      acknowledge_warnings: true,
+    });
+
+    expect(stockService.deductForSale.mock.calls.map((c) => c[0].quantity)).toEqual([1, 1]);
+    expect(res.stock.cogs_added_ngn).toBe("150000.00");
+    expect(res.stock.preorder_cleared).toEqual(["line-S"]);
+  });
+
+  test("the other way: an in-stock order changed to an out-of-stock item tells the customer the wait", async () => {
+    const order = orderWithSThatPreordered();
+    order.lines[0] = { ...order.lines[0], variant_id: VAR_M, product_id: PROD_M, variant_label_snapshot: "Medium", is_preorder: false };
+    repo.findById
+      .mockImplementationOnce(async () => order)
+      .mockImplementation(async () => ({
+        ...order,
+        is_preorder: true,
+        preorder_min_weeks: 4,
+        preorder_max_weeks: 8,
+        preorder_ready_by: "2027-01-07",
+      }));
+    world({ onHand: { [VAR_S]: 0, [VAR_M]: 1, [VAR_L]: 0 }, siblingList: [], donor: null });
+    held[VAR_M] = 1; // she was holding the Medium
+    amendRepo.refreshPreorderFlag.mockResolvedValueOnce(true);
+
+    await amend({
+      lines: [
+        {
+          variant_id: VAR_S,
+          quantity: 1,
+          unit_price_ngn: 395000,
+          product_name_snapshot: "Nala Sleek Bangs",
+          variant_label_snapshot: "Small",
+          styled_id: STYLED,
+          line_kind: "styled",
+        },
+      ],
+      reason: "She wants the Small after all",
+      reason_category: "customer_change",
+      acknowledge_warnings: true,
+    });
+
+    expect(repo.markOrderPreorder).toHaveBeenCalledTimes(1);
+    const payload = outbox.enqueue.mock.calls[0][1].payload;
+    expect(payload.summary).toMatch(
+      /Nala Sleek Bangs — Small is made to order and ships in about 4–8 weeks \(by 7 Jan 2027\)\./,
+    );
   });
 });

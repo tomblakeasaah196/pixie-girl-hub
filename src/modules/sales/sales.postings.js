@@ -343,7 +343,34 @@ function buildOrderDiscountLines({
   ];
 }
 
+/**
+ * Cancelling a paid order whose pre-order item never arrived
+ * (sales.service restockCancelledOrder).
+ *
+ * The order.paid journal booked COGS for that unit at payment, but it was
+ * never drawn, so there is no stock `return` to reverse it. This puts the cost
+ * back: DR Inventory FG / CR COGS. Returns null when there is nothing to post.
+ */
+function buildUndrawnPreorderCogsReversalLines({ amount_ngn, reference }) {
+  const amt = money(amount_ngn || 0);
+  if (amt.lte(0)) return null;
+  const value = toCurrencyString(amt);
+  return [
+    {
+      account_code: ACCOUNTS.INVENTORY_FG,
+      debit_ngn: value,
+      description: `Order cancelled — cost reversed on pre-order items never drawn (${reference})`,
+    },
+    {
+      account_code: ACCOUNTS.COGS,
+      credit_ngn: value,
+      description: `Order cancelled — COGS reversed, pre-order unit never drawn (${reference})`,
+    },
+  ];
+}
+
 module.exports = {
+  buildUndrawnPreorderCogsReversalLines,
   buildCaptureLines,
   buildForfeitLines,
   buildCancellationRefundLines,

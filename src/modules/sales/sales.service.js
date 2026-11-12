@@ -78,6 +78,7 @@ const {
   settlementAccountForProvider,
 } = require("../accounting/posting-map");
 const salesPostings = require("./sales.postings");
+const { undrawnPreorderUnits } = require("./preorder-cost");
 const paidCurrency = require("./paid-currency");
 
 // A payment that takes an order more than this above its total raises
@@ -2559,17 +2560,81 @@ async function restockCancelledOrder({ client, brand, user, order, cogsBooked })
       }
     }
   }
-  return stockService.returnOrderStock({
+  const booked =
+    typeof cogsBooked === "boolean"
+      ? cogsBooked
+      : await isCogsBooked({ client, brand, order });
+  // Read BEFORE the returns below: once they land, the ledger says nothing was
+  // drawn and every pre-order unit would look undrawn.
+  const undrawn = booked
+    ? await undrawnPreorderCost({ client, brand, order })
+    : null;
+  const returned = await stockService.returnOrderStock({
     client,
     brand,
     order_id: id,
     user_id: user.user_id,
-    cogsBooked:
-      typeof cogsBooked === "boolean"
-        ? cogsBooked
-        : await isCogsBooked({ client, brand, order }),
+    cogsBooked: booked,
     reason: `Order cancelled — ${order.order_number}`,
   });
+  if (undrawn && undrawn.total.gt(0)) {
+    const accounting = require("../accounting/accounting.service");
+    await accounting.postEntry({
+      client,
+      brand,
+      user_id: user.user_id,
+      entry: {
+        source_type: "refund",
+        source_table: "sales_orders",
+        source_id: id,
+        reference: order.order_number,
+        description: `Pre-order cost reversed on cancellation — ${order.order_number}`,
+        idempotency_key: `cancel_preorder_cogs:${id}`,
+      },
+      lines: salesPostings.buildUndrawnPreorderCogsReversalLines({
+        amount_ngn: toCurrencyString(undrawn.total),
+        reference: order.order_number,
+      }),
+    });
+    logger.info(
+      { order_id: id, units: undrawn.units, total_ngn: toCurrencyString(undrawn.total) },
+      "cancel: cost reversed for pre-order units that were never drawn",
+    );
+  }
+  return returned;
+}
+
+/**
+ * What the order.paid journal booked for this order's pre-order units that
+ * never left the shelf — see preorder-cost.js. Cost per unit is the line's
+ * captured cost, else the same weighted-average basis the sale journal fell
+ * back to. Skips the ledger read entirely when no line is a pre-order.
+ */
+async function undrawnPreorderCost({ client, brand, order }) {
+  const lines = order.lines || [];
+  if (!lines.some((l) => l && l.is_preorder)) return null;
+  const rows = await stockRepo.netSoldByOrder({
+    client,
+    brand,
+    reference_id: order.order_id,
+  });
+  const soldByVariant = new Map();
+  for (const r of rows) {
+    soldByVariant.set(r.variant_id, (soldByVariant.get(r.variant_id) || 0) + r.sold);
+  }
+  const units = undrawnPreorderUnits({ lines, soldByVariant });
+  if (!units.length) return null;
+  const missing = units.filter((u) => u.unit_cost_ngn === null).map((u) => u.variant_id);
+  const basis = missing.length
+    ? await stockRepo.getCostBasisForVariants({ client, brand, variant_ids: missing })
+    : new Map();
+  let total = money(0);
+  for (const u of units) {
+    const cost = u.unit_cost_ngn ?? basis.get(u.variant_id);
+    if (cost === null || cost === undefined) continue;
+    total = total.plus(money(cost).times(u.quantity));
+  }
+  return { units, total };
 }
 
 /**

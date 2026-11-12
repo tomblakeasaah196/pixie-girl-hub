@@ -181,3 +181,11 @@ allocator never sees this order (it reads waiting lines only), so the units go
 to the next waiting customer or the shelf. Details:
 `docs/ORDER_AMENDMENTS.md` → "A pre-order swapped for an in-stock product
 clears *fully*".
+
+## When a paid pre-order is cancelled before the stock arrives
+
+Refund → *Also cancel order* (or approving a cancellation request) on a paid
+pre-order that is still waiting reverses the cost the order.paid journal
+booked for the never-drawn unit (DR Inventory FG / CR COGS) in the same
+transaction, so cost of goods isn't left on the books for a sale that no longer
+exists. Details: `docs/REFUNDS.md` → "Stock always comes back", step 5.

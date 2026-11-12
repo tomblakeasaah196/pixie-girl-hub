@@ -80,6 +80,20 @@ before the status flips, in the same transaction:
    `sales.service.isCogsBooked`: fully paid, or the sale journal exists.
 4. Returned units are offered to waiting pre-orders first (`return` now
    enqueues `stock.received`, like a receipt).
+5. **A paid pre-order that never arrived has its cost reversed by journal.**
+   order.paid books COGS for every line, pre-orders included, but a pre-order
+   unit is only drawn when its stock arrives — so a paid order cancelled while
+   it is still waiting has no `return` to reverse that cost. Before the returns
+   in step 2, `undrawnPreorderCost` reads the ledger and counts each variant's
+   undrawn units (`preorder-cost.undrawnPreorderUnits`: line quantity − units
+   drawn, capped at what is on **pre-order** lines, so a legacy order with no
+   ledger is never touched). They are reversed at the line's captured cost,
+   else the same weighted-average basis the sale journal used, as one
+   `DR Inventory FG / CR COGS` entry (`salesPostings.buildUndrawnPreorderCogsReversalLines`,
+   idempotency key `cancel_preorder_cogs:<order_id>`). Only when the cost was
+   booked (same `isCogsBooked` test); a pre-order the allocator already drew
+   is covered by its `return` instead. Change Order does the same for a
+   pre-order line taken off a paid order (`docs/ORDER_AMENDMENTS.md`).
 
 If the stock can't be put back, the cancellation fails rather than leaving a
 cancelled order with its units still counted as sold. A refund that does

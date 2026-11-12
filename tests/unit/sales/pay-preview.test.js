@@ -31,6 +31,15 @@ jest.mock("../../../src/services/stripe.service", () => ({}));
 jest.mock("../../../src/services/currency.service", () => ({
   SETTLEMENT_CURRENCIES: ["NGN", "USD"],
 }));
+// Nothing on these orders is on pre-order (the hold has its own tests:
+// tests/unit/sales/preorder-hold.test.js).
+jest.mock("../../../src/modules/sales/preorder-hold", () => ({
+  HELD_STATUSES: ["order_ready", "dispatched", "completed"],
+  preorderHold: jest.fn(async () => null),
+  assertNoPreorderHold: jest.fn(async () => {}),
+  releaseAfterPreorder: jest.fn(async () => false),
+  publicPreorder: jest.fn(async () => null),
+}));
 jest.mock("../../../src/config/database", () => ({ query: jest.fn() }));
 jest.mock("../../../src/config/brands", () => ({
   VALID: new Set(["pixiegirl", "faitlynhair"]),

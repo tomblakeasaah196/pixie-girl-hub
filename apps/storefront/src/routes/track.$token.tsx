@@ -1,8 +1,9 @@
 import { createFileRoute } from "@tanstack/react-router";
 import { useQuery } from "@tanstack/react-query";
-import { trackOrder, unwrap } from "@/lib/storefront";
+import { trackOrder, unwrap, type PayLinkPreorder } from "@/lib/storefront";
 import { usePageSlots, withSlots } from "@/lib/site-config";
 import { Section, ErrorState } from "@/components/parts";
+import { PreorderNotice } from "@/components/PreorderNotice";
 
 export const Route = createFileRoute("/track/$token")({ component: TrackPage });
 
@@ -17,6 +18,8 @@ interface TimelineEvent {
 interface Tracking {
   order_number?: string;
   status?: string;
+  /** Items still waiting for their stock (null when nothing is on pre-order). */
+  preorder?: PayLinkPreorder | null;
   events?: TimelineEvent[];
   timeline?: TimelineEvent[];
 }
@@ -74,6 +77,8 @@ function TrackPage() {
           {String(data.status).replace(/_/g, " ")}
         </p>
       ) : null}
+
+      {data.preorder ? <PreorderNotice preorder={data.preorder} /> : null}
 
       <ol className="mt-8 space-y-5 border-l border-border pl-6">
         {events.length === 0 ? (

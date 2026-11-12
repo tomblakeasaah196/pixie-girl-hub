@@ -1834,8 +1834,20 @@ async function recordQc({ brand, user, request_id, id, input }) {
           brand,
           order_id: before.sales_order_id,
         });
-        orderReady = progress.ready;
-        if (progress.ready) {
+        // ...and only once nothing on the order is still on pre-order. A
+        // plain product line never opens a Studio job, so on a mixed order
+        // the Studio alone would say "ready" with the pre-ordered item not
+        // even in the building. Held here; the arrival allocator releases it
+        // (sales/preorder-hold.releaseAfterPreorder).
+        const held = progress.ready
+          ? await require("../sales/preorder-hold").preorderHold({
+              client,
+              brand,
+              order_id: before.sales_order_id,
+            })
+          : null;
+        orderReady = progress.ready && !held;
+        if (orderReady) {
           const moved = await salesRepo.advanceStatus({
             client,
             brand,
@@ -1850,7 +1862,9 @@ async function recordQc({ brand, user, request_id, id, input }) {
           // can't send the customer a second "Order Ready".
           orderReleased = Boolean(moved);
         }
-        orderProgress = progress;
+        orderProgress = held
+          ? { ...progress, held_by_preorder: held.items }
+          : progress;
       }
     }
     await A(
@@ -1874,6 +1888,9 @@ async function recordQc({ brand, user, request_id, id, input }) {
               order_items_done: orderProgress.done,
               order_items_total: orderProgress.total,
               order_released: orderReleased,
+              ...(orderProgress.held_by_preorder
+                ? { held_by_preorder: orderProgress.held_by_preorder }
+                : {}),
             }
           : {}),
       },

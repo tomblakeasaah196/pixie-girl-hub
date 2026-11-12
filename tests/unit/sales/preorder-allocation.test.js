@@ -48,6 +48,9 @@ jest.mock("../../../src/modules/catalogue/rewig.service", () => ({
 jest.mock("../../../src/modules/service_jobs/service-jobs.repo", () => ({
   repointJobsForLine: jest.fn(async () => []),
 }));
+jest.mock("../../../src/modules/sales/preorder-hold", () => ({
+  releaseAfterPreorder: jest.fn(async () => false),
+}));
 
 const salesRepo = require("../../../src/modules/sales/sales.repo");
 const stockRepo = require("../../../src/modules/stock/stock.repo");
@@ -56,6 +59,7 @@ const events = require("../../../src/modules/sales/sales.events");
 const styledVariantsRepo = require("../../../src/modules/catalogue/styled_variants.repo");
 const serviceJobsRepo = require("../../../src/modules/service_jobs/service-jobs.repo");
 const rewigService = require("../../../src/modules/catalogue/rewig.service");
+const preorderHold = require("../../../src/modules/sales/preorder-hold");
 const {
   allocateForVariant,
   allocateForBrand,
@@ -504,5 +508,24 @@ describe("a substitution moves the Studio job with the unit", () => {
         variant_id: VARIANT,
       }),
     );
+  });
+});
+
+describe("allocateForVariant — releases orders the pre-order hold was keeping back", () => {
+  it("asks to release only the orders whose LAST waiting item this arrival covered", async () => {
+    stockRepo.lockLevel.mockResolvedValue({ on_hand: 10, reserved: 0, available: 10 });
+    salesRepo.openPreorderLinesForVariant.mockResolvedValue([
+      { ...line("A", "a1", 6), is_paid: true },
+      { ...line("B", "b1", 6), is_paid: false },
+    ]);
+    salesRepo.recomputeOrderPreorderState
+      .mockResolvedValueOnce({ is_preorder: false, just_fulfilled: true }) // A: done
+      .mockResolvedValueOnce({ is_preorder: true, just_fulfilled: false }); // B: still waiting
+
+    // notify off — the deploy/backfill sweep must release too.
+    await allocateForVariant({ brand: BRAND, variant_id: VARIANT, location_id: LOC, notify: false });
+
+    expect(preorderHold.releaseAfterPreorder).toHaveBeenCalledTimes(1);
+    expect(preorderHold.releaseAfterPreorder).toHaveBeenCalledWith({ brand: BRAND, order_id: "A" });
   });
 });

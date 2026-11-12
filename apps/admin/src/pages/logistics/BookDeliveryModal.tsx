@@ -47,6 +47,7 @@ const NOT_SENT_TEXT: Record<string, string> = {
 
 // Why a delivery isn't dispatchable, in the dispatcher's language.
 const NOT_READY_TEXT: Record<string, string> = {
+  awaiting_preorder: "An item on this order is still on pre-order.",
   awaiting_studio: "The wig is still in the studio.",
   awaiting_fulfilment: "The order hasn't been packed yet.",
   order_blocked: "The order is cancelled or refunded.",
@@ -95,6 +96,10 @@ export function BookDeliveryModal({
   // to be deliberate. The API refuses without the acknowledgement, and the
   // reason is written to the delivery's timeline.
   const notReady = Boolean(delivery.readiness && delivery.readiness !== "ready");
+  // ...except a waiting pre-order item: a hard block, there is nothing to hand
+  // a courier yet. The API refuses it with no acknowledgement; the order is
+  // released automatically when the stock is received.
+  const preorderBlocked = delivery.readiness === "awaiting_preorder";
   const [notReadyReason, setNotReadyReason] = useState("");
 
   // Booking tells the customer who is carrying her order and when to expect
@@ -152,7 +157,7 @@ export function BookDeliveryModal({
             </Button>
             <Button
               variant="primary"
-              disabled={!canContinue}
+              disabled={!canContinue || preorderBlocked}
               onClick={() => setStep("review")}
               icon={<ArrowLeft className="w-4 h-4 rotate-180" />}
             >
@@ -166,7 +171,7 @@ export function BookDeliveryModal({
             </Button>
             <Button
               variant="primary"
-              disabled={book.isPending}
+              disabled={book.isPending || preorderBlocked}
               onClick={confirm}
               icon={book.isPending ? <Loader2 className="w-4 h-4 animate-spin" /> : <CheckCircle2 className="w-4 h-4" />}
             >
@@ -182,6 +187,24 @@ export function BookDeliveryModal({
     >
       {step === "form" ? (
         <div className="space-y-5">
+          {preorderBlocked && (
+            <div
+              role="alert"
+              className="rounded-xl border border-danger/40 bg-danger/[0.07] p-3 flex items-start gap-2"
+            >
+              <CircleAlert className="w-4 h-4 text-danger shrink-0 mt-px" />
+              <div className="text-[12px]">
+                <div className="font-medium text-danger">
+                  Can&rsquo;t book yet — an item is still on pre-order
+                </div>
+                <div className="text-text-muted">
+                  This parcel can&rsquo;t be handed to a courier until the
+                  pre-ordered item arrives. The order is released
+                  automatically when the stock is received.
+                </div>
+              </div>
+            </div>
+          )}
           <div>
             <div className="micro mb-2">Courier</div>
             <Select
@@ -334,7 +357,7 @@ export function BookDeliveryModal({
           <p className="text-[12.5px] text-text-muted">
             Check every detail below. This locks in the booking — edit now if anything is wrong.
           </p>
-          {notReady && (
+          {notReady && !preorderBlocked && (
             <div className="rounded-xl border border-warn/40 bg-warn/[0.07] p-3 space-y-2">
               <div className="flex items-start gap-2">
                 <CircleAlert className="w-4 h-4 text-warn shrink-0 mt-px" />

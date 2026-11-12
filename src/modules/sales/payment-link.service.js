@@ -32,6 +32,7 @@ const { config } = require("../../config/env");
 const { money, toCurrencyString, Decimal } = require("../../utils/money");
 const { logger } = require("../../config/logger");
 const { VALID } = require("../../config/brands");
+const { publicPreorder } = require("./preorder-hold");
 const { NotFoundError, AppError } = require("../../utils/errors");
 
 function makeReference(provider, orderNumber) {
@@ -923,6 +924,9 @@ async function previewByToken({ token }) {
       outstanding.lt(0) ? money(0) : outstanding,
     ),
     min_next_payment_ngn: toCurrencyString(minNext),
+    // Items still waiting for their stock, with the window the customer was
+    // promised — null when nothing on the order is on pre-order.
+    preorder: await publicPreorder({ brand, order_id: order.order_id }),
     // What the order costs right now, fingerprinted: a shared link whose ?v=
     // differs was made for an earlier version of the order (expired).
     link_version: payLinkVersion(order),

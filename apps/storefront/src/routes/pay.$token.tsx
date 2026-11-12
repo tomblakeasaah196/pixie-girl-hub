@@ -7,6 +7,7 @@ import {
   createPayLinkCheckout,
   type PayLinkPreview,
 } from "@/lib/storefront";
+import { PreorderNotice } from "@/components/PreorderNotice";
 import { usePageSlots, withSlots } from "@/lib/site-config";
 import { formatCurrency } from "@/lib/money";
 import { Section, ErrorState } from "@/components/parts";
@@ -102,6 +103,7 @@ function PayPage() {
         {s.orderPrefix}
         {q.data.order_number}
       </h1>
+      {q.data.preorder && <PreorderNotice preorder={q.data.preorder} />}
       <PayBody data={q.data} onPaid={() => q.refetch()} />
     </Section>
   );

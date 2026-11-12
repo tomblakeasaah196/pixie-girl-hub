@@ -262,6 +262,7 @@ module.exports = {
   buildLineChanges,
   summariseChanges,
   summarisePreorderChange,
+  customerDate,
   deliveryChanged,
   DELIVERY_FIELDS,
 };

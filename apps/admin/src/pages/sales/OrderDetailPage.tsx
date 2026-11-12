@@ -98,6 +98,7 @@ import { formatDate, formatDateTime, money } from "@/lib/format";
 import {
   ORDER_STATUS,
   MANUAL_MOVE_STATUSES,
+  PREORDER_HELD_STATUSES,
   statusMoveImpact,
   messagingChannelLabel,
   SALES_CHANNELS,
@@ -457,10 +458,14 @@ export function OrderDetailPage() {
       const label =
         ORDER_STATUS[status as keyof typeof ORDER_STATUS]?.label ?? status;
       fireToast("Status Updated", `Order moved to ${label}.`);
-    } catch {
+    } catch (err) {
+      // The API explains a refusal (e.g. an item still on pre-order) — show
+      // its words rather than guessing.
       fireToast(
         "Update Failed",
-        "Couldn't move this order's status — is it paid yet?",
+        err instanceof Error && err.message
+          ? err.message
+          : "Couldn't move this order's status — is it paid yet?",
         "order",
         "high",
       );
@@ -942,7 +947,14 @@ export function OrderDetailPage() {
                   className="w-[150px]"
                   options={[
                     { value: "", label: "Move to…" },
-                    ...MANUAL_MOVE_STATUSES.map((s) => ({
+                    // An item still on pre-order holds the parcel moves
+                    // (owner directive, hard block — the API refuses them
+                    // too). The Pre-order card above says what is waiting.
+                    ...MANUAL_MOVE_STATUSES.filter(
+                      (s) =>
+                        !order.is_preorder ||
+                        !PREORDER_HELD_STATUSES.includes(s),
+                    ).map((s) => ({
                       value: s,
                       label: ORDER_STATUS[s].label,
                     })),
@@ -1159,6 +1171,11 @@ export function OrderDetailPage() {
                         Ready by {formatDate(order.preorder_ready_by)}.
                       </span>
                     ) : null}
+                    <div className="text-text-muted mt-1">
+                      Can&rsquo;t be marked Order ready, Dispatched or
+                      Completed until it arrives — it moves on by itself when
+                      the stock is received.
+                    </div>
                   </>
                 ) : (
                   <>

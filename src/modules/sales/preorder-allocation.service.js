@@ -49,6 +49,7 @@ const serviceJobsRepo = require("../service_jobs/service-jobs.repo");
 const stockService = require("../stock/stock.service");
 const events = require("./sales.events");
 const { logger } = require("../../config/logger");
+const preorderHold = require("./preorder-hold");
 
 function emptyResult() {
   return {
@@ -284,6 +285,17 @@ async function allocateForVariant({
       fulfilled_orders: fulfilled,
     };
   });
+
+  // The pre-order hold (preorder-hold.js) kept these orders out of
+  // 'order_ready' while they waited. An order whose last waiting item this
+  // arrival just covered, and whose Studio work already finished, would never
+  // be moved on by anything else — release it now. Post-commit, best-effort,
+  // and regardless of `notify` so the deploy/backfill sweep releases too.
+  for (const f of (result && result.fulfilled_orders) || []) {
+    if (f.fully_fulfilled) {
+      await preorderHold.releaseAfterPreorder({ brand, order_id: f.order_id });
+    }
+  }
 
   if (notify && result.allocated) {
     // In-process, best-effort: the subscriber notifies ops + sales (see

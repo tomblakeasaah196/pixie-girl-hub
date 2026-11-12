@@ -179,11 +179,16 @@ async function updateCourier({ client, brand, id, patch }) {
 // aggregate from STUDIO_JOIN_SQL) in scope. Non-order deliveries (stock
 // transfers, supplier returns) have no fulfilment spine to wait on, so they are
 // ready by definition.
+// 'awaiting_preorder' (owner directive, hard block): an item on the order is
+// still waiting for its stock (sales_orders.is_preorder — see
+// sales/preorder-hold.js). Unlike the other bands it is NOT advisory: booking
+// a courier and every delivery move are refused until the stock arrives.
 const READINESS_SQL = `
   CASE
     WHEN d.order_id IS NULL THEN 'ready'
     WHEN so.status IN ('cancelled','refunded','failed','cancellation_requested')
       THEN 'order_blocked'
+    WHEN so.is_preorder = true THEN 'awaiting_preorder'
     WHEN COALESCE(sj.outstanding, 0) > 0 THEN 'awaiting_studio'
     WHEN so.status IN ('order_ready','dispatched','completed') THEN 'ready'
     ELSE 'awaiting_fulfilment'

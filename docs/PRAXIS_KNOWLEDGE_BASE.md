@@ -306,6 +306,20 @@ Care & Accessories is on or orders are waiting) · **POS Reconciliation** ·
   Ops and sales get a "pre-orders fulfilled by new stock" notice. No manual step.
   A deploy-time reconcile also backfills anything the live path missed. (Details:
   `docs/PREORDER_STOCK_DEDUCTION.md`.)
+- *Why can't I mark an order Order Ready / Dispatched / Completed, or book its
+  courier?* Something on it is **still on pre-order**. While any item is waiting
+  for its stock the order is **held**: those three moves are left out of the
+  order's **Move to…** dropdown (the **Pre-order card** says why), the API
+  refuses them, and in **Logistics** the delivery shows **Item still on
+  pre-order** — **Book courier** is disabled with no "book anyway", and a parcel
+  that hasn't left can't be marked picked up or delivered. There is no override
+  and no partial shipment. It lets go **by itself**: when the stock is received
+  and covers the last waiting item, an order whose Studio work is already done
+  moves straight to **Order Ready** (the customer gets the "Order Ready" message
+  and Logistics gets the delivery); a plain product order can then be moved on
+  as normal. To ship without the item, take it off the order with **Change
+  Order** first. The customer's order page (`/pay/<token>` and `/track/<token>`)
+  shows which item is on pre-order and its ships-by date.
 - *Tell the customer their pre-order has arrived?* Open the order (Sales → the
   order) → the **Pre-order card** → **Notify customer (email)**. Sends a branded
   "your pre-order has arrived" email — **email only** — and records when it was
@@ -599,6 +613,9 @@ Care & Accessories is on or orders are waiting) · **POS Reconciliation** ·
   You *can* force **Order Ready** while items are still being styled — the
   confirmation warns you how many are outstanding — but the customer is told the
   whole order is ready, so use it only when you really are releasing early.
+  An item still on **pre-order** is different: Order Ready, Dispatched and
+  Completed aren't offered at all until it arrives (see "Why can't I mark an
+  order Order Ready…").
 - *We recorded the WRONG PRODUCT on an order — how do I fix it (she's already
   paid)?* Open the order → **Change Order** in the top action bar
   (`/sales/orders/<orderId>`). This is the only place an order's items can be

@@ -189,3 +189,42 @@ pre-order that is still waiting reverses the cost the order.paid journal
 booked for the never-drawn unit (DR Inventory FG / CR COGS) in the same
 transaction, so cost of goods isn't left on the books for a sale that no longer
 exists. Details: `docs/REFUNDS.md` → "Stock always comes back", step 5.
+
+## The pre-order hold — an order with a waiting item is not ready
+
+Owner directive (Nov 2026, **hard block**): while any item on an order is still
+on pre-order (`sales_orders.is_preorder`), the order may not be marked **Order
+ready**, **Dispatched** or **Completed**, booked with a courier, or handed to
+one. Each of those tells the customer something about her parcel that isn't
+true yet. There is no override and no partial shipment; to ship without the
+item, take it off with Change Order.
+
+Before this the only fulfilment gate was the Studio's (`order-readiness.js`),
+which counts Studio jobs — and a plain product line never opens one. On a mixed
+order (an in-stock styled wig + an unstyled pre-order item) the wig's QC pass
+released the order: "Order Ready" message, Logistics parcel, item not in the
+building.
+
+`src/modules/sales/preorder-hold.js` is the one predicate, enforced at:
+
+| Where | What happens while held |
+|---|---|
+| Studio QC pass (`service-jobs.service`) | Stylist's job completes as normal; the order is **not** moved to `order_ready`, no message, no parcel. The QC audit row records `held_by_preorder` |
+| Manual status move (`sales.service.setOrderStatus`) | `order_ready` / `dispatched` / `completed` refused `409 PREORDER_WAITING`, naming the item and its ships-by date. The admin dropdown hides them; the order's Pre-order card says why |
+| Logistics readiness (`logistics.repo READINESS_SQL`) | New band **`awaiting_preorder`** ("Item still on pre-order"), checked before `awaiting_studio` |
+| Book courier (`logistics.service.bookDeliveryTx`) | Refused — the `acknowledge_not_ready` "book anyway" does **not** apply to this band |
+| Delivery moves (`advanceDelivery`) | Any forward move of a parcel that hasn't left (`queued`/`booked`), including the "mark delivered" shortcut, is refused. A parcel already on the road is not stranded |
+
+**Release.** After the allocator commits, every order whose last waiting item
+it just covered goes through `releaseAfterPreorder`: if its Studio work is
+already done (it was held at the QC pass), it moves to `order_ready` with the
+same effects that QC pass would have had — "Order Ready" message, Logistics
+delivery, shipment stamped on its jobs. Runs whether or not notifications are
+on, so the deploy/backfill sweep releases too. A plain product order (no Studio
+jobs) keeps its manual path, which the hold now allows.
+
+**Customer page.** `/pay/<token>` (landing + storefront) and `/track/<token>`
+(storefront) show a **Pre-order** notice — the waiting items, the window and the
+ships-by date — from `preorder` on the public preview / tracking payload
+(`preorderHold.publicPreorder`: item names and dates only).
+

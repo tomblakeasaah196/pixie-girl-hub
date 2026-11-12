@@ -79,6 +79,7 @@ const {
 } = require("../accounting/posting-map");
 const salesPostings = require("./sales.postings");
 const { undrawnPreorderUnits } = require("./preorder-cost");
+const preorderHold = require("./preorder-hold");
 const paidCurrency = require("./paid-currency");
 
 // A payment that takes an order more than this above its total raises
@@ -2777,6 +2778,18 @@ async function setOrderStatus({ brand, user, request_id, id, status }) {
             "This order contains care products and its delivery fee is still under review. Settle it in Sales → Delivery Fee Review before dispatching.",
         },
       );
+    }
+    // Pre-order hold (owner directive, hard block): "Order ready",
+    // "Dispatched" and "Completed" all tell the customer something about her
+    // parcel, and none of it is true while an item on it is still on
+    // pre-order. No override — the arrival allocator releases the order.
+    if (preorderHold.HELD_STATUSES.includes(status)) {
+      await preorderHold.assertNoPreorderHold({
+        client,
+        brand,
+        order_id: id,
+        action: status,
+      });
     }
     // (2) A retail-only order is never stylist work: it goes paid → ready →
     // dispatched/collected → completed, skipping 'assigned'. Mixed orders keep

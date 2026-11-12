@@ -20,6 +20,15 @@
  * stubbed via jest.mock — no DB, no HTTP.
  */
 
+// Nothing on these orders is on pre-order (the hold has its own tests:
+// tests/unit/sales/preorder-hold.test.js).
+jest.mock("../../../src/modules/sales/preorder-hold", () => ({
+  HELD_STATUSES: ["order_ready", "dispatched", "completed"],
+  preorderHold: jest.fn(async () => null),
+  assertNoPreorderHold: jest.fn(async () => {}),
+  releaseAfterPreorder: jest.fn(async () => false),
+  publicPreorder: jest.fn(async () => null),
+}));
 jest.mock("../../../src/config/database", () => {
   // transaction(fn) runs the callback with a fake client whose query calls
   // are ignored — the service under test never inspects the client object,

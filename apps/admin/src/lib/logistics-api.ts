@@ -138,6 +138,7 @@ export interface StateHistoryEntry {
 /** Whether a delivery can actually be dispatched right now. */
 export type DeliveryReadiness =
   | "ready"
+  | "awaiting_preorder"
   | "awaiting_studio"
   | "awaiting_fulfilment"
   | "order_blocked";

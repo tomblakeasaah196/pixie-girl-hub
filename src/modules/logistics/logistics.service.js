@@ -339,6 +339,17 @@ async function bookDeliveryTx({ brand, user, request_id, id, input }) {
     // the wig finishes tonight is a legitimate workflow. But an unready
     // booking must be a deliberate act, so the client has to pass
     // `acknowledge_not_ready` and the reason lands in the state history.
+    // ...except a waiting pre-order item, which is a hard block (owner
+    // directive): there is nothing to hand a courier yet, and no
+    // acknowledgement changes that. Released when the stock arrives.
+    if (delivery.readiness === "awaiting_preorder" && delivery.order_id) {
+      await require("../sales/preorder-hold").assertNoPreorderHold({
+        client,
+        brand,
+        order_id: delivery.order_id,
+        action: "booked with a courier",
+      });
+    }
     const notReady = delivery.readiness && delivery.readiness !== "ready";
     if (notReady && !input?.acknowledge_not_ready)
       throw new ConflictError(
@@ -463,6 +474,25 @@ async function advanceDelivery({
   return transaction(async (client) => {
     const delivery = await repo.getDelivery({ client, brand, id });
     if (!delivery) throw new NotFoundError("Delivery not found");
+    // A parcel with an item still on pre-order cannot LEAVE (owner directive,
+    // hard block — sales/preorder-hold.js): the order would roll up to
+    // 'dispatched' / 'completed' and tell the customer it shipped with that
+    // item missing. Enforced while it has not left yet (queued / booked) on
+    // every forward move, including the "mark delivered" shortcut. One already
+    // on the road is not stranded: it physically left before the hold existed.
+    if (
+      delivery.order_id &&
+      delivery.readiness === "awaiting_preorder" &&
+      ["queued", "booked"].includes(delivery.status) &&
+      !["booked", "cancelled"].includes(to_status)
+    ) {
+      await require("../sales/preorder-hold").assertNoPreorderHold({
+        client,
+        brand,
+        order_id: delivery.order_id,
+        action: `marked ${to_status.replace(/_/g, " ")}`,
+      });
+    }
     const allowed = FLOW[delivery.status] || [];
     // "Mark delivered" is always offered, from any live state. Riders phone in
     // "delivered" without anyone having clicked through picked_up →

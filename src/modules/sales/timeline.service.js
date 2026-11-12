@@ -90,6 +90,12 @@ async function getPublicTimeline({ token }) {
       return {
         order_number: rows[0].order_number,
         status: rows[0].status,
+        // Items still waiting for their stock, with the promised window —
+        // null when nothing on the order is on pre-order.
+        preorder: await require("./preorder-hold").publicPreorder({
+          brand,
+          order_id: rows[0].order_id,
+        }),
         events,
       };
     }

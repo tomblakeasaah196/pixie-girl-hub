@@ -348,6 +348,14 @@ export interface PayPreview {
     method: string;
     paid_at: string | null;
   }>;
+  /** Items still waiting for their stock (null when nothing is on pre-order). */
+  preorder?: {
+    items: string[];
+    min_weeks: number | null;
+    max_weeks: number | null;
+    /** YYYY-MM-DD */
+    ready_by: string | null;
+  } | null;
 }
 
 export async function fetchPayPreview(

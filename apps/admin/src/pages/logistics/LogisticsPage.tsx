@@ -101,6 +101,7 @@ const STUDIO_IN_PROGRESS = new Set([
 // payloads may omit it, in which case we treat the row as ready rather than
 // hiding it in the "not ready" band.
 const READINESS_LABEL: Record<string, string> = {
+  awaiting_preorder: "Item still on pre-order",
   awaiting_studio: "Still in the studio",
   awaiting_fulfilment: "Order not packed yet",
   order_blocked: "Order cancelled or refunded",

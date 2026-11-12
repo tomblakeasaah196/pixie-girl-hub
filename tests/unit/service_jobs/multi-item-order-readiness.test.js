@@ -21,6 +21,15 @@
  * a real database by the integration suite.
  */
 
+// Nothing on these orders is on pre-order (the hold has its own tests:
+// tests/unit/sales/preorder-hold.test.js).
+jest.mock("../../../src/modules/sales/preorder-hold", () => ({
+  HELD_STATUSES: ["order_ready", "dispatched", "completed"],
+  preorderHold: jest.fn(async () => null),
+  assertNoPreorderHold: jest.fn(async () => {}),
+  releaseAfterPreorder: jest.fn(async () => false),
+  publicPreorder: jest.fn(async () => null),
+}));
 jest.mock("../../../src/config/database", () => ({
   transaction: (fn) => fn({}),
   withSavepoint: (_client, fn) => fn(),
@@ -74,6 +83,7 @@ const orderComms = require("../../../src/modules/sales/order-comms");
 const logistics = require("../../../src/modules/logistics/logistics.service");
 const orderReadiness = require("../../../src/modules/sales/order-readiness");
 const svc = require("../../../src/modules/service_jobs/service-jobs.service");
+const preorderHold = require("../../../src/modules/sales/preorder-hold");
 
 const ACTOR = { user_id: "ops-1", display_name: "Ops" };
 const ORDER_ID = "order-3wigs";
@@ -247,5 +257,23 @@ describe("multi-item order — the client hears from us once, at the end", () =>
     expect(job.status).toBe("rework");
     expect(salesRepo.advanceStatus).not.toHaveBeenCalled();
     expect(orderComms.orderReady).not.toHaveBeenCalled();
+  });
+});
+
+describe("an order with an item still on pre-order is held at the last QC pass", () => {
+  it("the Studio is done but a plain item is still waiting: no move, no mail, no parcel", async () => {
+    // A styled wig (in stock, just passed QC) + an unstyled item on pre-order.
+    // The Studio alone would say "ready"; the hold says not yet.
+    poseOrder({ done: 1, total: 1 });
+    preorderHold.preorderHold.mockResolvedValueOnce({
+      items: ["Jamila Rae — 22 inch"],
+      ready_by: "2027-01-07",
+    });
+    const job = await qcPass("job-1");
+
+    expect(job.status).toBe("completed"); // the stylist's work still counts
+    expect(salesRepo.advanceStatus).not.toHaveBeenCalled();
+    expect(orderComms.orderReady).not.toHaveBeenCalled();
+    expect(logistics.createForOrder).not.toHaveBeenCalled();
   });
 });

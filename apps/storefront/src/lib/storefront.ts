@@ -621,6 +621,15 @@ export interface PayLinkPreview {
    *  differs was made for an earlier version of the order (expired). */
   link_version?: string;
   payments: PayLinkPayment[];
+  /** Items still waiting for their stock (null when nothing is on pre-order). */
+  preorder?: PayLinkPreorder | null;
+}
+export interface PayLinkPreorder {
+  items: string[];
+  min_weeks: number | null;
+  max_weeks: number | null;
+  /** YYYY-MM-DD */
+  ready_by: string | null;
 }
 export const previewPayLink = (token: string, ctx?: ApiContext) =>
   api.get<PayLinkPreview>(`/api/public/pay/${token}`, ctx);

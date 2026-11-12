@@ -74,6 +74,7 @@ const {
   netVariantDelta,
   buildLineChanges,
   summariseChanges,
+  summarisePreorderChange,
   describeLine,
   DELIVERY_FIELDS,
 } = require("./pricing/amendment-diff");
@@ -1101,7 +1102,28 @@ async function amendOrder({ brand, user, request_id, id, input }) {
     });
     effects.stock = stock;
     // Derives the ORDER-level flag from the lines the reconciler just ruled on.
-    await amendRepo.refreshPreorderFlag({ client, brand, id });
+    const isPreorderNow = await amendRepo.refreshPreorderFlag({
+      client,
+      brand,
+      id,
+    });
+    // ...and takes every other pre-order trace with it: the shortfall note
+    // ops chase, campaign checkout's pre-order marker and its "Contains
+    // pre-order item(s)." sentence. A swap to an in-stock item clears the
+    // pre-order FULLY — it is not a fulfilled pre-order, so no fulfilment
+    // stamp is written and it never appears in the Fulfilled history.
+    const scrubbed = await amendRepo.scrubPreorderResidue({ client, brand, id });
+    // Judged from the LINES, not the header: a legacy header flag with no
+    // waiting line behind it must not earn the customer a "your wait is over".
+    const hadWaitingLine = plan.beforeLines.some((l) => l.is_preorder);
+    effects.preorder = {
+      was_preorder: !!order.is_preorder && hadWaitingLine,
+      is_preorder: !!isPreorderNow,
+      cleared: !!order.is_preorder && hadWaitingLine && !isPreorderNow,
+      lines_flagged: stock.preorder_flagged_names || [],
+      lines_cleared: stock.preorder_cleared_names || [],
+      notes_scrubbed: scrubbed,
+    };
 
     // ── 4. Accounting ───────────────────────────────────────
     let journalEntryId = null;
@@ -1114,6 +1136,7 @@ async function amendOrder({ brand, user, request_id, id, input }) {
         plan,
         amendment_number,
         cogsAdded: stock.cogs_added_ngn,
+        cogsReversed: stock.cogs_reversed_ngn,
       });
     }
     effects.gl = {
@@ -1151,6 +1174,24 @@ async function amendOrder({ brand, user, request_id, id, input }) {
           total_ngn: invoice.total_ngn,
         }
       : { revised: false };
+
+    // The customer's change summary: the items, then what it means for the
+    // wait — "no longer a production wait" / "made to order, ships in ~4–8
+    // weeks (by …)". Used by the tracker entry and the order_amended letter.
+    const customerSummary = [
+      summariseChanges(plan.lineChanges),
+      summarisePreorderChange({
+        was_preorder: effects.preorder.was_preorder,
+        is_preorder: effects.preorder.is_preorder,
+        flagged_names: effects.preorder.lines_flagged,
+        cleared_names: effects.preorder.lines_cleared,
+        min_weeks: fresh.preorder_min_weeks,
+        max_weeks: fresh.preorder_max_weeks,
+        ready_by: fresh.preorder_ready_by,
+      }),
+    ]
+      .filter(Boolean)
+      .join(" ");
 
     // ── 7. Logistics ────────────────────────────────────────
     effects.logistics = await reconcileDelivery({
@@ -1235,7 +1276,7 @@ async function amendOrder({ brand, user, request_id, id, input }) {
           source_module: "sales",
           is_customer_visible: true,
           customer_payload: {
-            summary: summariseChanges(plan.lineChanges),
+            summary: customerSummary,
             new_total_ngn: plan.after.total_ngn,
             balance_due_ngn: toCurrencyString(plan.balanceAfter),
           },
@@ -1267,7 +1308,7 @@ async function amendOrder({ brand, user, request_id, id, input }) {
         amendment_id: amendment.amendment_id,
         contact_id: order.contact_id,
         notify_customer: input.notify_customer !== false,
-        summary: summariseChanges(plan.lineChanges),
+        summary: customerSummary,
         difference_ngn: toCurrencyString(plan.difference),
         balance_after_ngn: toCurrencyString(plan.balanceAfter),
         total_ngn: plan.after.total_ngn,
@@ -1382,7 +1423,10 @@ async function reconcileStock({
     // Units drawn from a size-adjacent sibling base instead of the ordered one.
     substituted: [],
     preorder: [],
+    // Undrawn pre-order units taken off a paid order — cost reversed.
+    cogs_reversed: [],
     cogs_added_ngn: "0.00",
+    cogs_reversed_ngn: "0.00",
   };
   // Lines this reconciler asked stock for — the only ones whose made-to-order
   // state it may re-decide (see the verdict block at the end of the loop).
@@ -1403,6 +1447,7 @@ async function reconcileStock({
     }
   }
   let cogsAdded = money(0);
+  let cogsReleased = money(0);
 
   /**
    * Draw `quantity` units of ONE variant for this order — reserve while the
@@ -1521,6 +1566,43 @@ async function reconcileStock({
           reason: `Order amended — ${order.order_number}`,
         });
         if (released) out.released.push({ variant_id, quantity: toGiveBack });
+      }
+      // ── Cost booked for a unit that never left ──────────────
+      // order.paid posted COGS + inventory relief for EVERY line, pre-orders
+      // included, but a pre-order unit is only drawn when its stock arrives.
+      // Taking such a line off (or down) after payment returns nothing to the
+      // shelf, so no `return` movement reverses that cost — and the
+      // replacement then books its own cost on top. Undo exactly the
+      // undrawn pre-order units here; the amendment journal posts it as
+      // DR Inventory / CR COGS. Bounded by what was on pre-order lines, so a
+      // legacy order with no movement ledger is never "reversed" by accident.
+      if (revenueRecognised && toGiveBack > 0) {
+        const preorderBefore = plan.beforeLines.filter(
+          (l) => l.variant_id === variant_id && l.is_preorder,
+        );
+        const preorderQty = preorderBefore.reduce(
+          (n, l) => n + (Number(l.quantity) || 0),
+          0,
+        );
+        const undrawn = Math.min(toGiveBack, preorderQty);
+        if (undrawn > 0) {
+          let unitCost = preorderBefore.find(
+            (l) => l.unit_cost_ngn !== null && l.unit_cost_ngn !== undefined,
+          )?.unit_cost_ngn;
+          if (unitCost === null || unitCost === undefined) {
+            // The same fallback the order.paid journal used (lineCost).
+            const basis = await stockRepo.getCostBasisForVariants({
+              client,
+              brand,
+              variant_ids: [variant_id],
+            });
+            unitCost = basis.get(variant_id);
+          }
+          if (unitCost !== null && unitCost !== undefined && money(unitCost).gt(0)) {
+            cogsReleased = cogsReleased.plus(money(unitCost).times(undrawn));
+            out.cogs_reversed.push({ variant_id, quantity: undrawn });
+          }
+        }
       }
       continue;
     }
@@ -1737,14 +1819,15 @@ async function reconcileStock({
       continue;
     }
     if (revenueRecognised) {
+      // Physical half only: these are the units the pre-order line ALREADY
+      // owed, and order.paid booked their cost at payment — the same rule the
+      // net-zero draw above follows. Adding them to the amendment journal
+      // would charge the same unit's cost twice.
       out.deducted.push({
         variant_id: line.variant_id,
         quantity: need,
         top_up: true,
       });
-      if (line.unit_cost_ngn) {
-        cogsAdded = cogsAdded.plus(money(line.unit_cost_ngn).times(need));
-      }
     } else {
       out.reserved.push({
         variant_id: line.variant_id,
@@ -1833,6 +1916,18 @@ async function reconcileStock({
   }
 
   out.cogs_added_ngn = toCurrencyString(cogsAdded);
+  out.cogs_reversed_ngn = toCurrencyString(cogsReleased);
+  // Names (from the plan's line snapshots) of the lines whose made-to-order
+  // state this change flipped — the customer letter's status line reads them.
+  const nameOf = (lineId) => {
+    const l =
+      plan.afterLines.find(
+        (a) => a._line_id === lineId || a._source_line_id === lineId,
+      ) || plan.beforeLines.find((b) => b.line_id === lineId);
+    return l ? describeLine(l) : null;
+  };
+  out.preorder_flagged_names = flagNow.map(nameOf).filter(Boolean);
+  out.preorder_cleared_names = clearNow.map(nameOf).filter(Boolean);
   return out;
 }
 
@@ -1970,6 +2065,7 @@ async function postAmendmentJournal({
   plan,
   amendment_number,
   cogsAdded,
+  cogsReversed,
 }) {
   const netBefore = money(plan.before.subtotal_ngn).minus(
     money(plan.before.discount_amount_ngn),
@@ -1989,6 +2085,7 @@ async function postAmendmentJournal({
       money(plan.after.tax_amount_ngn).minus(money(plan.before.tax_amount_ngn)),
     ),
     cogs_added_ngn: cogsAdded,
+    cogs_reversed_ngn: cogsReversed,
     revenue_account_code: revenueAccountForChannel(order.sales_channel),
     contact_id: order.contact_id,
     reference: order.order_number,

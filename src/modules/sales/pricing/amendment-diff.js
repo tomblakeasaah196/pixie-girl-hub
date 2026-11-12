@@ -158,6 +158,81 @@ function summariseChanges(changes) {
   return parts.join(" ");
 }
 
+const MONTHS = [
+  "Jan", "Feb", "Mar", "Apr", "May", "Jun",
+  "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
+];
+
+/** "24 Dec 2026" from a pg DATE (Date at local midnight) or a "YYYY-MM-DD". */
+function customerDate(value) {
+  if (!value) return null;
+  if (value instanceof Date) {
+    if (Number.isNaN(value.getTime())) return null;
+    return `${value.getDate()} ${MONTHS[value.getMonth()]} ${value.getFullYear()}`;
+  }
+  const m = /^(\d{4})-(\d{2})-(\d{2})/.exec(String(value));
+  if (!m) return null;
+  return `${Number(m[3])} ${MONTHS[Number(m[2]) - 1]} ${m[1]}`;
+}
+
+function joinNames(names) {
+  if (names.length <= 1) return names[0] || "";
+  return `${names.slice(0, -1).join(", ")} and ${names[names.length - 1]}`;
+}
+
+/**
+ * The pre-order status sentence appended to `{{change_summary}}`.
+ *
+ * A customer who was told "ships in 4–8 weeks" must hear that the wait is over
+ * when a change puts her order on the shelf — and one whose new item is out of
+ * stock must hear about the wait. Item names only, customer-safe.
+ *
+ * @param {object} a
+ * @param {boolean} a.was_preorder   order-level flag before the change
+ * @param {boolean} a.is_preorder    order-level flag after it
+ * @param {string[]} [a.flagged_names] lines this change made made-to-order
+ * @param {string[]} [a.cleared_names] kept lines this change put on the shelf
+ * @param {number|null} [a.min_weeks]
+ * @param {number|null} [a.max_weeks]
+ * @param {Date|string|null} [a.ready_by]
+ * @returns {string} "" when nothing about pre-order status changed
+ */
+function summarisePreorderChange({
+  was_preorder,
+  is_preorder,
+  flagged_names = [],
+  cleared_names = [],
+  min_weeks = null,
+  max_weeks = null,
+  ready_by = null,
+}) {
+  if (was_preorder && !is_preorder) {
+    return "Good news — everything on your order is now in stock, so there is no longer a production wait.";
+  }
+  const parts = [];
+  if (is_preorder && cleared_names.length) {
+    parts.push(
+      `Good news — ${joinNames(cleared_names)} ${cleared_names.length === 1 ? "is" : "are"} now in stock.`,
+    );
+  }
+  if (is_preorder && flagged_names.length) {
+    const win =
+      min_weeks && max_weeks && min_weeks !== max_weeks
+        ? `${min_weeks}–${max_weeks} weeks`
+        : max_weeks || min_weeks
+          ? `${max_weeks || min_weeks} weeks`
+          : null;
+    const by = customerDate(ready_by);
+    const one = flagged_names.length === 1;
+    parts.push(
+      `${joinNames(flagged_names)} ${one ? "is" : "are"} made to order${
+        win ? ` and ${one ? "ships" : "ship"} in about ${win}` : ""
+      }${by ? ` (by ${by})` : ""}.`,
+    );
+  }
+  return parts.join(" ");
+}
+
 /**
  * Did the delivery details actually move? Compares only the fields that change
  * where a courier goes, so re-submitting the same address is correctly a no-op
@@ -186,6 +261,7 @@ module.exports = {
   netVariantDelta,
   buildLineChanges,
   summariseChanges,
+  summarisePreorderChange,
   deliveryChanged,
   DELIVERY_FIELDS,
 };

@@ -410,7 +410,113 @@ async function refreshPreorderFlag({ client, brand, id }) {
   return rows[0] ? rows[0].is_preorder : false;
 }
 
+/** The sentence campaign checkout writes into customer_notes for a pre-order
+ *  (sales_campaigns/checkout.stages.js buildCustomerNotes). */
+const PREORDER_NOTE_SENTENCE = "Contains pre-order item(s).";
+
+/**
+ * Pure: the order's notes with every pre-order trace that no longer applies
+ * taken out. Returns `null` for a field that does not need rewriting.
+ *
+ *  - internal_notes.stock_shortfall — markPaid's "paid but nothing to draw"
+ *    list. An entry whose variant no longer has a waiting line on the order
+ *    (swapped out, or now secured) is dropped, so ops stop chasing it.
+ *  - internal_notes.preorder — campaign checkout's {line_count, items} marker;
+ *    removed once the order is not a pre-order at all.
+ *  - customer_notes "Contains pre-order item(s)." — the same marker in the
+ *    fulfilment-facing notes; removed with it.
+ *
+ * Free-text internal notes (not JSON) are left exactly as they are.
+ */
+function scrubPreorderNotes({
+  internal_notes,
+  customer_notes,
+  is_preorder,
+  waiting_variant_ids,
+}) {
+  const waiting = new Set(waiting_variant_ids || []);
+  const out = { internal_notes: null, customer_notes: null };
+
+  if (internal_notes) {
+    let obj = null;
+    try {
+      obj = JSON.parse(internal_notes);
+    } catch {
+      obj = null;
+    }
+    if (obj && typeof obj === "object" && !Array.isArray(obj)) {
+      let changed = false;
+      const sf = obj.stock_shortfall;
+      if (sf && Array.isArray(sf.lines)) {
+        const remaining = sf.lines.filter(
+          (l) => l && l.variant_id && waiting.has(l.variant_id),
+        );
+        if (remaining.length !== sf.lines.length) {
+          changed = true;
+          if (remaining.length) obj.stock_shortfall = { ...sf, lines: remaining };
+          else delete obj.stock_shortfall;
+        }
+      }
+      if (!is_preorder && obj.preorder !== undefined) {
+        delete obj.preorder;
+        changed = true;
+      }
+      if (changed) out.internal_notes = JSON.stringify(obj);
+    }
+  }
+
+  if (!is_preorder && customer_notes && customer_notes.includes(PREORDER_NOTE_SENTENCE)) {
+    out.customer_notes = customer_notes
+      .split("\n")
+      .filter((line) => line.trim() !== PREORDER_NOTE_SENTENCE)
+      .join("\n");
+  }
+  return out;
+}
+
+/**
+ * Bring the order's notes in line with its pre-order state after a change —
+ * see scrubPreorderNotes. Reads the order's current flag and its still-waiting
+ * variants, so call it AFTER refreshPreorderFlag.
+ */
+async function scrubPreorderResidue({ client, brand, id }) {
+  const { rows } = await ex(client)(
+    `SELECT so.internal_notes, so.customer_notes, so.is_preorder,
+            COALESCE(
+              ARRAY(SELECT DISTINCT l.variant_id
+                      FROM ${t(brand, "sales_order_lines")} l
+                     WHERE l.order_id = so.order_id
+                       AND l.is_preorder = true
+                       AND l.variant_id IS NOT NULL),
+              '{}'
+            ) AS waiting_variant_ids
+       FROM ${t(brand, "sales_orders")} so
+      WHERE so.order_id = $1`,
+    [id],
+  );
+  const r = rows[0];
+  if (!r) return { internal_notes: false, customer_notes: false };
+  const next = scrubPreorderNotes(r);
+  if (next.internal_notes === null && next.customer_notes === null) {
+    return { internal_notes: false, customer_notes: false };
+  }
+  await ex(client)(
+    `UPDATE ${t(brand, "sales_orders")}
+        SET internal_notes = COALESCE($2, internal_notes),
+            customer_notes = CASE WHEN $4::boolean THEN NULLIF($3, '') ELSE customer_notes END
+      WHERE order_id = $1`,
+    [id, next.internal_notes, next.customer_notes, next.customer_notes !== null],
+  );
+  return {
+    internal_notes: next.internal_notes !== null,
+    customer_notes: next.customer_notes !== null,
+  };
+}
+
 module.exports = {
+  scrubPreorderNotes,
+  scrubPreorderResidue,
+  PREORDER_NOTE_SENTENCE,
   lockOrder,
   nextAmendmentNumber,
   insertAmendment,

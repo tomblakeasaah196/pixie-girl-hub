@@ -200,6 +200,10 @@ function buildCancellationRefundLines({
  * downgrade correctly leaves a credit balance there as money we hold for her.
  * That is the same account the eventual refund or the next order draws on.
  *
+ * One exception: a removed PRE-ORDER unit was never drawn, so it has no
+ * `return` to reverse its cost — yet order.paid booked that cost. It arrives
+ * as `cogs_reversed_ngn` and is posted DR Inventory FG / CR COGS here.
+ *
  * Removed units are NOT in the COGS figure: returning them to stock goes
  * through stock's `return` movement, which posts its own DR Inventory /
  * CR COGS at cost (MOVEMENT_GL in stock.service). Adding them here too would
@@ -214,6 +218,9 @@ function buildAmendmentLines({
   delta_shipping_ngn,
   delta_tax_ngn,
   cogs_added_ngn,
+  // Cost the order.paid journal booked for pre-order units that never left
+  // the shelf and are now off the order (amendment.service reconcileStock).
+  cogs_reversed_ngn,
   revenue_account_code,
   contact_id,
   reference,
@@ -268,6 +275,21 @@ function buildAmendmentLines({
       account_code: ACCOUNTS.INVENTORY_FG,
       credit_ngn: value,
       description: `Order amended — inventory relief (${reference})`,
+    });
+  }
+
+  const reversed = money(cogs_reversed_ngn || 0);
+  if (reversed.gt(0)) {
+    const value = toCurrencyString(reversed);
+    lines.push({
+      account_code: ACCOUNTS.INVENTORY_FG,
+      debit_ngn: value,
+      description: `Order amended — cost reversed on removed pre-order items (${reference})`,
+    });
+    lines.push({
+      account_code: ACCOUNTS.COGS,
+      credit_ngn: value,
+      description: `Order amended — COGS reversed, pre-order unit never drawn (${reference})`,
     });
   }
 

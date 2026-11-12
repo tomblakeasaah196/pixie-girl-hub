@@ -224,6 +224,44 @@ not drawn) everything its lines promise for that variant. Two consequences:
 The order-level flag still comes from `refreshPreorderFlag`, which is run after
 the reconciler has ruled on the lines.
 
+### A pre-order swapped for an in-stock product clears *fully*
+
+The owner's case: a wig is ordered out of stock (pre-order), and the next day
+the order is changed to a different wig that **is** on the shelf. The Change
+Order modal sends that as "remove the old line, add a new one", so the old
+pre-order line is deleted and the new one is held (unpaid) or drawn (paid).
+Every pre-order trait goes with it, in the same transaction:
+
+| Trait | Where | What the swap does |
+|---|---|---|
+| Line / order flag | `sales_order_lines.is_preorder`, `sales_orders.is_preorder` | Line deleted; order flag re-derived from the lines (`refreshPreorderFlag`) → off the Pre-orders tab, invoice stops saying PRE-ORDER (it reads the order live) |
+| Production window | `preorder_ready_by`, `preorder_min_weeks`, `preorder_max_weeks` | Cleared with the flag |
+| Shortfall note | `internal_notes.stock_shortfall` (markPaid's "paid but nothing to draw") | Entries for variants with no waiting line left are dropped (`scrubPreorderResidue`) — ops stop chasing it |
+| Campaign checkout marker | `internal_notes.preorder` and the "Contains pre-order item(s)." sentence in `customer_notes` | Removed once the order is no longer a pre-order |
+| Arrival allocator | `openPreorderLinesForVariant` reads `is_preorder` lines only | The order is no longer in the queue: when the old item arrives it goes to the next waiting customer or the shelf. Nobody is pinged about the swapped customer (owner decision) |
+| Fulfilment stamps | `preorder_fulfilled_at`, `preorder_arrival_notified_at` | **Not** written. A swap is not a fulfilled pre-order: it never appears in Pre-orders → Fulfilled history and the "Your pre-order has arrived" email is not offered (its wording would be wrong). The change is recorded on the amendment (`effects.preorder`) |
+| Customer wording | `{{change_summary}}` of the `order_amended` letter + tracker entry | Gets a status line — see below |
+| Cost of goods (paid order) | amendment journal | The cost `order.paid` booked for the never-drawn unit is reversed — see Accounting |
+
+**The customer's status line** (`amendment-diff.summarisePreorderChange`) is
+appended to the item summary, so she hears what the change means for the wait:
+
+- order was waiting, now isn't → "Good news — everything on your order is now
+  in stock, so there is no longer a production wait."
+- a line this change made made-to-order → "X is made to order and ships in about
+  4–8 weeks (by 7 Jan 2027)."
+- one item now on the shelf while another still waits → "Good news — X is now in
+  stock."
+
+"Was waiting" is judged from the **lines**, so a stale header flag with no
+waiting line behind it never earns a "your wait is over".
+
+**The reverse direction** (an in-stock order changed to an out-of-stock item)
+flags the new line, stamps a fresh window and — if the order had been through a
+previous pre-order cycle — clears that cycle's `preorder_fulfilled_at` /
+`preorder_arrival_notified_at` (`sales.repo.markOrderPreorder`), so the order
+never reads "Customer notified on <old date>" while a new item is being made.
+
 ### `netSoldForOrder` and the re-settlement guard
 
 `stock.repo.netSoldForOrder` reads what an order has actually drawn
@@ -250,6 +288,7 @@ CR/DR  Revenue (by channel)      Δnet  (subtotal − discount)
 CR/DR  Shipping Revenue 4200     Δshipping
 CR/DR  VAT Output 2100           Δtax
 DR     COGS 5000 / CR Inventory FG 1300    cost of units ADDED
+DR     Inventory FG 1300 / CR COGS 5000    cost of removed PRE-ORDER units never drawn
 ```
 
 Each component posts on its natural side when the figure grew and the opposite
@@ -264,9 +303,20 @@ Three deliberate choices:
   until her top-up credits it back — and a downgrade correctly leaves a credit
   balance as money we hold for her. That is the same account the refund or her
   next order draws on.
-- **Removed units carry no COGS here.** The stock `return` movement posts its
-  own DR Inventory / CR COGS at cost (`MOVEMENT_GL` in `stock.service`). Adding
-  it here too would relieve inventory twice.
+- **Removed units carry no COGS here — except undrawn pre-order units.** The
+  stock `return` movement posts its own DR Inventory / CR COGS at cost
+  (`MOVEMENT_GL` in `stock.service`). Adding it here too would relieve inventory
+  twice. But `order.paid` books COGS for **every** line, pre-orders included,
+  and a pre-order unit is only drawn when its stock arrives — so taking a
+  waiting pre-order line off (or down) after payment has no `return` to reverse
+  that cost. The reconciler counts those units (bounded by what was on
+  pre-order lines, at the line's captured cost, else the same weighted-average
+  fallback `order.paid` used) into `cogs_reversed_ngn`, posted DR Inventory /
+  CR COGS. Without it a paid pre-order swapped for an in-stock item carried
+  **both** wigs' cost.
+- **A pre-order top-up on a paid order is physical only.** The units a
+  pre-order line already owed had their cost booked at payment; only the
+  genuinely added units go into `cogs_added_ngn`.
 - **`source_type` is `accrual`, not `sales`.** Migration 000204 puts a partial
   UNIQUE index on `journal_entries(source_id) WHERE source_type='sales'` —
   exactly one sale journal per order, which is what the whole `order.paid`

@@ -307,18 +307,22 @@ Care & Accessories is on or orders are waiting) · **POS Reconciliation** ·
   A deploy-time reconcile also backfills anything the live path missed. (Details:
   `docs/PREORDER_STOCK_DEDUCTION.md`.)
 - *Why can't I mark an order Order Ready / Dispatched / Completed, or book its
-  courier?* Something on it is **still on pre-order**. While any item is waiting
-  for its stock the order is **held**: those three moves are left out of the
-  order's **Move to…** dropdown (the **Pre-order card** says why), the API
-  refuses them, and in **Logistics** the delivery shows **Item still on
-  pre-order** — **Book courier** is disabled with no "book anyway", and a parcel
-  that hasn't left can't be marked picked up or delivered. There is no override
-  and no partial shipment. It lets go **by itself**: when the stock is received
-  and covers the last waiting item, an order whose Studio work is already done
-  moves straight to **Order Ready** (the customer gets the "Order Ready" message
-  and Logistics gets the delivery); a plain product order can then be moved on
-  as normal. To ship without the item, take it off the order with **Change
-  Order** first. The customer's order page (`/pay/<token>` and `/track/<token>`)
+  courier?* Something on it is **still on pre-order** and **no adjacent size can
+  stand in for it**. The Hub always tries rewig first: when you pick one of those
+  moves (the order's **Move to…** dropdown) or **Book courier** in
+  **Logistics**, it first tries to fill the waiting item from a size one up or
+  down (same rules as checkout — Catalogue → Config → **Rewig adjacency**). If
+  one can, the line is resized from it and your move goes ahead. Only if none
+  can is the move refused, naming the item and its ships-by date; Logistics
+  shows such deliveries as **Item still on pre-order**, and a parcel that hasn't
+  left can't be marked picked up or delivered. There is no override and no
+  partial shipment. It lets go **by itself** when the stock arrives or an
+  adjacent size frees up (the Hub re-checks on every receipt, return or released
+  hold, and every hour): an order whose Studio work is already done moves
+  straight to **Order Ready** (the customer gets the "Order Ready" message and
+  Logistics gets the delivery); a plain product order can then be moved on as
+  normal. To ship without the item, take it off the order with **Change Order**
+  first. The customer's order page (`/pay/<token>` and `/track/<token>`)
   shows which item is on pre-order and its ships-by date.
 - *Tell the customer their pre-order has arrived?* Open the order (Sales → the
   order) → the **Pre-order card** → **Notify customer (email)**. Sends a branded
@@ -614,8 +618,8 @@ Care & Accessories is on or orders are waiting) · **POS Reconciliation** ·
   confirmation warns you how many are outstanding — but the customer is told the
   whole order is ready, so use it only when you really are releasing early.
   An item still on **pre-order** is different: Order Ready, Dispatched and
-  Completed aren't offered at all until it arrives (see "Why can't I mark an
-  order Order Ready…").
+  Completed first try to fill it from an adjacent size and are refused only if
+  none can (see "Why can't I mark an order Order Ready…").
 - *We recorded the WRONG PRODUCT on an order — how do I fix it (she's already
   paid)?* Open the order → **Change Order** in the top action bar
   (`/sales/orders/<orderId>`). This is the only place an order's items can be
@@ -1026,8 +1030,19 @@ Girl only, while switched on in Config) · **Categories** · **Collections** ·
   listing" beats the brand setting**, so a listing set that way never substitutes
   even while adjacency is on everywhere else. The substitution applies on every
   channel that raises an order: storefront, sales campaigns, WhatsApp/Instagram
-  order links, **the Sales → Quick Sale form and Quotations**, and **changing an
-  already-placed order** (Sales → order → Change Order). A change that swaps an
+  order links, **the Sales → Quick Sale form and Quotations**, **changing an
+  already-placed order** (Sales → order → Change Order), and **taking a
+  payment** — if the size sold out between checkout and the payment landing,
+  the payment draws the adjacent size instead of turning the item into a
+  pre-order. The rule is **rewig is always tried before anything is called
+  unavailable**: the same check runs before the Studio says "this hair isn't in
+  stock" when you assign a stylist, before a reinstated order brings a line back
+  as a pre-order, before an order with a waiting item is refused Order Ready /
+  Dispatched / Completed or a courier, and in every stock badge customers see
+  (storefront, cart, sales-campaign pages and bundles count stock an adjacent
+  size could be resized from). Waiting pre-orders are also re-checked against
+  adjacent sizes every hour, so switching Rewig adjacency on fills them without
+  waiting for new stock. A change that swaps an
   out-of-stock size for one an adjacent base can fill takes the units from that
   base instead of writing the line as a pre-order. When it fires, the order line
   is repointed to the sibling SKU actually taken off the shelf and carries a note

@@ -51,8 +51,31 @@ const STATUS_LABEL = Object.freeze({
  * @returns {Promise<null | {items:string[], ready_by:Date|string|null,
  *   min_weeks:number|null, max_weeks:number|null}>} null when nothing waits.
  */
-async function preorderHold({ client = null, brand, order_id }) {
+async function preorderHold({
+  client = null,
+  brand,
+  order_id,
+  tryRewig = false,
+  user_id = null,
+}) {
   if (!order_id) return null;
+  const hold = await readHold({ client, brand, order_id });
+  if (!hold || !tryRewig) return hold;
+  // Owner rule: rewig is ALWAYS tried before an item is confirmed
+  // unavailable. Before a refusal is given, try to fill each waiting line
+  // from a size-adjacent sibling base (rewig-fill → the shared rewig
+  // decision); only what still can't be filled holds the order.
+  const fills = await require("./rewig-fill").fillWaitingLinesFromRewig({
+    client,
+    brand,
+    user_id,
+    order_id,
+  });
+  return fills.length ? readHold({ client, brand, order_id }) : hold;
+}
+
+/** The hold as it stands, without trying anything. */
+async function readHold({ client = null, brand, order_id }) {
   const { rows } = await ex(client)(
     `SELECT so.is_preorder, so.preorder_ready_by,
             so.preorder_min_weeks, so.preorder_max_weeks,
@@ -101,8 +124,20 @@ function describeHold(hold) {
  *   an order status ('order_ready' | 'dispatched' | 'completed') or free text
  *   ("book a courier", "mark it picked up")
  */
-async function assertNoPreorderHold({ client = null, brand, order_id, action }) {
-  const hold = await preorderHold({ client, brand, order_id });
+async function assertNoPreorderHold({
+  client = null,
+  brand,
+  order_id,
+  action,
+  user_id = null,
+}) {
+  const hold = await preorderHold({
+    client,
+    brand,
+    order_id,
+    tryRewig: true,
+    user_id,
+  });
   if (!hold) return;
   const what = STATUS_LABEL[action]
     ? `marked ${STATUS_LABEL[action]}`

@@ -40,6 +40,18 @@ jest.mock("../../../src/modules/sales/sales.repo", () => ({
   markOrderPreorder: jest.fn(),
   markLinesPreorder: jest.fn(),
   sumCampaignDiscount: jest.fn(async () => "0"),
+  repointLineVariant: jest.fn(async () => ({})),
+  resolvePreorderLines: jest.fn(async () => {}),
+  recomputeOrderPreorderState: jest.fn(async () => ({ is_preorder: false })),
+  clearShortfallForVariant: jest.fn(async () => {}),
+}));
+jest.mock("../../../src/modules/catalogue/rewig.service", () => ({
+  ...jest.requireActual("../../../src/modules/catalogue/rewig.service"),
+  resolveDonorVariant: jest.fn(async () => null),
+}));
+jest.mock("../../../src/modules/service_jobs/service-jobs.repo", () => ({
+  ...jest.requireActual("../../../src/modules/service_jobs/service-jobs.repo"),
+  repointJobsForLine: jest.fn(async () => []),
 }));
 jest.mock("../../../src/modules/invoicing/invoicing.repo", () => ({
   findByOrderId: jest.fn(async () => null),
@@ -57,6 +69,7 @@ jest.mock("../../../src/middleware/audit", () => ({ audit: jest.fn() }));
 jest.mock("../../../src/config/database", () => ({
   transaction: jest.fn(async (fn) => fn({ query: jest.fn(async () => ({ rows: [] })) })),
   query: jest.fn(async () => ({ rows: [] })),
+  withSavepoint: jest.fn(async (_client, fn) => fn()),
 }));
 jest.mock("../../../src/modules/stock/stock.repo", () => ({
   getDefaultLocation: jest.fn(async () => ({ location_id: "loc-1" })),
@@ -72,6 +85,8 @@ const outbox = require("../../../src/shared/outbox/outbox");
 const stockRepo = require("../../../src/modules/stock/stock.repo");
 const stockService = require("../../../src/modules/stock/stock.service");
 const service = require("../../../src/modules/sales/sales.service");
+const rewigService = require("../../../src/modules/catalogue/rewig.service");
+const serviceJobsRepo = require("../../../src/modules/service_jobs/service-jobs.repo");
 
 const BASE_ORDER = {
   order_id: "ord-1",
@@ -213,5 +228,102 @@ describe("full settlement after a partial draw — never double-deducts", () => 
     expect(stockService.deductForSale).not.toHaveBeenCalled();
     const enqueued = outbox.enqueue.mock.calls.map(([, evt]) => evt.event_type);
     expect(enqueued).toContain("order.paid");
+  });
+});
+
+// ── Rewig adjacency at payment (000088) ─────────────────────
+// The size ran out between checkout and payment. Checkout and Change Order
+// already reach for a size-adjacent sibling before calling a line a
+// pre-order; the payment-time draw now does too.
+describe("payment-time draw tries a size-adjacent sibling before pre-ordering", () => {
+  const DONOR = {
+    variant_id: "variant-L",
+    product_id: "product-L",
+    product_name: "Lorato Bloom 22\" — Large",
+    sku: "FLH-L",
+    origin_variant_id: "variant-1",
+  };
+  const shortOnOwnSize = () =>
+    stockService.deductForSale.mockImplementation(async ({ variant_id }) => {
+      if (variant_id === "variant-1") throw new Error("INSUFFICIENT_STOCK");
+      return {};
+    });
+
+  beforeEach(() => {
+    mockOrder = {
+      ...BASE_ORDER,
+      lines: [{ ...BASE_ORDER.lines[0], product_id: "product-M", variant_label_snapshot: "Medium" }],
+    };
+  });
+
+  it("draws the sibling at the line's own cost, repoints line + Studio job, and does NOT pre-order", async () => {
+    shortOnOwnSize();
+    rewigService.resolveDonorVariant.mockResolvedValueOnce(DONOR);
+
+    await expect(pay("20000.00")).resolves.toBeDefined();
+
+    expect(stockService.deductForSale).toHaveBeenLastCalledWith(
+      expect.objectContaining({ variant_id: "variant-L", quantity: 1, unit_cost_ngn: "20000", reference_id: "ord-1" }),
+    );
+    expect(repo.repointLineVariant).toHaveBeenCalledWith(
+      expect.objectContaining({
+        line_id: "line-1",
+        variant_id: "variant-L",
+        note: 'Rewig substitution: fulfil from Lorato Bloom 22" — Large (FLH-L) — resize to Medium.',
+      }),
+    );
+    expect(serviceJobsRepo.repointJobsForLine).toHaveBeenCalledWith(
+      expect.objectContaining({ line_id: "line-1", variant_id: "variant-L" }),
+    );
+    expect(repo.markLinesPreorder).not.toHaveBeenCalled();
+    expect(repo.markOrderPreorder).not.toHaveBeenCalled();
+    expect(repo.mergeInternalNotes).not.toHaveBeenCalledWith(
+      expect.objectContaining({ patch: expect.objectContaining({ stock_shortfall: expect.anything() }) }),
+    );
+  });
+
+  it("a line that was waiting as a pre-order stops waiting when the sibling fills it", async () => {
+    shortOnOwnSize();
+    mockOrder.lines[0].is_preorder = true;
+    rewigService.resolveDonorVariant.mockResolvedValueOnce(DONOR);
+
+    await pay("20000.00");
+
+    expect(repo.resolvePreorderLines).toHaveBeenCalledWith(expect.objectContaining({ line_ids: ["line-1"] }));
+    expect(repo.recomputeOrderPreorderState).toHaveBeenCalledWith(expect.objectContaining({ order_id: "ord-1" }));
+    expect(repo.clearShortfallForVariant).toHaveBeenCalledWith(
+      expect.objectContaining({ order_id: "ord-1", variant_id: "variant-1" }),
+    );
+  });
+
+  it("no sibling allowed or in stock → the line is a pre-order, as before", async () => {
+    shortOnOwnSize();
+    rewigService.resolveDonorVariant.mockResolvedValueOnce(null);
+
+    await pay("20000.00");
+
+    expect(repo.repointLineVariant).not.toHaveBeenCalled();
+    expect(repo.markLinesPreorder).toHaveBeenCalledWith(expect.objectContaining({ line_ids: ["line-1"] }));
+  });
+
+  it("the sibling's draw fails too → falls back to pre-order, nothing half-done", async () => {
+    stockService.deductForSale.mockRejectedValue(new Error("INSUFFICIENT_STOCK"));
+    rewigService.resolveDonorVariant.mockResolvedValueOnce(DONOR);
+
+    await expect(pay("20000.00")).resolves.toBeDefined();
+
+    expect(repo.repointLineVariant).not.toHaveBeenCalled();
+    expect(repo.markLinesPreorder).toHaveBeenCalledWith(expect.objectContaining({ line_ids: ["line-1"] }));
+  });
+
+  it("a line that already drew part of its own size is never split across two bases", async () => {
+    mockOrder.lines[0].quantity = 2;
+    stockRepo.netSoldForOrder.mockResolvedValue(1);
+    shortOnOwnSize();
+
+    await pay("20000.00");
+
+    expect(rewigService.resolveDonorVariant).not.toHaveBeenCalled();
+    expect(repo.markLinesPreorder).toHaveBeenCalledWith(expect.objectContaining({ line_ids: ["line-1"] }));
   });
 });

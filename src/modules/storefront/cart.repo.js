@@ -8,7 +8,10 @@
 
 const { query } = require("../../config/database");
 const { t } = require("../../config/brands");
-const { styledVariantStockSql } = require("../catalogue/availability");
+const {
+  styledVariantStockSql,
+  rewigBonusSql,
+} = require("../catalogue/availability");
 const ex = (client) => (client ? client.query.bind(client) : query);
 
 // ── Carts ─────────────────────────────────────────────────
@@ -263,9 +266,14 @@ async function baseVariantAvailability({ client, brand, variant_ids }) {
     `SELECT pv.variant_id,
             b.preorder_enabled, b.preorder_excluded,
             b.expected_ready_date, b.production_lead_days,
-            COALESCE(SUM(sl.available), 0)::int AS base_available
+            COALESCE(SUM(sl.available), 0)::int
+              -- Rewig is tried before a line reads unavailable (owner rule):
+              -- a size-adjacent sibling base it could be resized from counts.
+              + ${rewigBonusSql(brand, "b.product_id", "nostyle")} AS base_available
        FROM ${t(brand, "product_variants")} pv
        JOIN ${t(brand, "products")} b ON b.product_id = pv.product_id
+       -- A bare base line has no listing: follow the brand's rewig mode.
+       LEFT JOIN (SELECT NULL::text AS rewig_override) nostyle ON true
        LEFT JOIN ${t(brand, "stock_levels")} sl
               ON sl.variant_id = pv.variant_id
              AND EXISTS (
@@ -275,7 +283,8 @@ async function baseVariantAvailability({ client, brand, variant_ids }) {
                   AND loc.available_for_storefront = true
              )
       WHERE pv.variant_id = ANY($1::uuid[])
-      GROUP BY pv.variant_id, b.preorder_enabled, b.preorder_excluded,
+      GROUP BY pv.variant_id, b.product_id, nostyle.rewig_override,
+               b.preorder_enabled, b.preorder_excluded,
                b.expected_ready_date, b.production_lead_days`,
     [variant_ids],
   );
@@ -306,7 +315,8 @@ async function bundleComponentAvailability({ client, brand, bundle_ids }) {
                   WHERE v.styled_id = s.styled_id
                     AND v.is_active = true AND v.is_deleted = false) bases
           CROSS JOIN LATERAL (
-            SELECT COALESCE(SUM(sl.available), 0)::int AS available
+            SELECT COALESCE(SUM(sl.available), 0)::int
+                   + ${rewigBonusSql(brand, "bases.src_product_id", "s")} AS available
               FROM ${t(brand, "stock_levels")} sl
               JOIN ${t(brand, "product_variants")} pv ON pv.variant_id = sl.variant_id
              WHERE CASE WHEN s.base_variant_id IS NOT NULL
@@ -317,7 +327,14 @@ async function bundleComponentAvailability({ client, brand, bundle_ids }) {
           ) src
        ) vav ON true
        LEFT JOIN LATERAL (
-         SELECT COALESCE(SUM(sl.available), 0)::int AS available
+         SELECT COALESCE(SUM(sl.available), 0)::int
+                + ${rewigBonusSql(
+                  brand,
+                  `COALESCE(s.base_product_id, bp.product_id,
+                     (SELECT pvb.product_id FROM ${t(brand, "product_variants")} pvb
+                       WHERE pvb.variant_id = bp.variant_id))`,
+                  "s",
+                )} AS available
            FROM ${t(brand, "stock_levels")} sl
            JOIN ${t(brand, "product_variants")} pv ON pv.variant_id = sl.variant_id
           WHERE CASE

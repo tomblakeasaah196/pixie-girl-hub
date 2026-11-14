@@ -67,6 +67,10 @@ jest.mock("../../../src/modules/stock/stock.repo", () => ({
 }));
 jest.mock("../../../src/modules/sales/sales.repo", () => ({
   advanceStatus: jest.fn(),
+  findById: jest.fn(),
+}));
+jest.mock("../../../src/modules/sales/rewig-fill", () => ({
+  fillLineFromRewig: jest.fn(async () => null),
 }));
 jest.mock("../../../src/services/notifications.service", () => ({
   notify: jest.fn(),
@@ -76,6 +80,8 @@ const repo = require("../../../src/modules/service_jobs/service-jobs.repo");
 const stockService = require("../../../src/modules/stock/stock.service");
 const stockRepo = require("../../../src/modules/stock/stock.repo");
 const svc = require("../../../src/modules/service_jobs/service-jobs.service");
+const salesRepo = require("../../../src/modules/sales/sales.repo");
+const rewigFill = require("../../../src/modules/sales/rewig-fill");
 
 const USER = { user_id: "ops-1", display_name: "Ops" };
 const base = { brand: "faitlynhair", user: USER, request_id: "req-1" };
@@ -354,5 +360,43 @@ describe("unassignStaff — restock follows the job's own ledger", () => {
     await svc.unassignStaff({ ...base, id: "job-1" });
 
     expect(stockService.receiveStock).not.toHaveBeenCalled();
+  });
+});
+
+// Owner rule: rewig is ALWAYS tried before an item is confirmed unavailable.
+// Before "This hair isn't in stock", the gate asks rewig-fill to fill the
+// job's order line from a size-adjacent sibling base.
+describe("assignStylist — an adjacent size is tried before 'not in stock'", () => {
+  const LINE = { line_id: "line-1", variant_id: "variant-1", product_id: "prod-M", quantity: 1, is_preorder: true };
+  beforeEach(() => {
+    repo.orderAlreadyDrewWig.mockResolvedValue(false);
+    stockRepo.outstandingReservationForOrder.mockResolvedValue(0);
+    salesRepo.findById.mockResolvedValue({ order_id: "order-1", status: "paid", lines: [LINE] });
+  });
+
+  it("an adjacent size fills the line → the stylist is assigned, no refusal", async () => {
+    repo.getServiceJob.mockResolvedValue(depositOrderJob({ sales_order_line_id: "line-1" }));
+    rewigFill.fillLineFromRewig.mockResolvedValueOnce({ line_id: "line-1", to_variant_id: "variant-L" });
+
+    const err = await svc
+      .assignStylist({ ...base, id: "job-1", assigned_staff_user_id: "stylist-1" })
+      .then(() => null, (e) => e);
+
+    expect(rewigFill.fillLineFromRewig).toHaveBeenCalledWith(
+      expect.objectContaining({
+        order: expect.objectContaining({ order_id: "order-1" }),
+        line: expect.objectContaining({ line_id: "line-1" }),
+        location_id: "loc-1",
+      }),
+    );
+    expect(err && err.code).not.toBe("WIG_NOT_IN_STOCK");
+  });
+
+  it("no adjacent size can fill it → still refused, after trying", async () => {
+    repo.getServiceJob.mockResolvedValue(depositOrderJob({ sales_order_line_id: "line-1" }));
+    await expect(
+      svc.assignStylist({ ...base, id: "job-1", assigned_staff_user_id: "stylist-1" }),
+    ).rejects.toMatchObject({ code: "WIG_NOT_IN_STOCK" });
+    expect(rewigFill.fillLineFromRewig).toHaveBeenCalledTimes(1);
   });
 });

@@ -228,3 +228,54 @@ jobs) keeps its manual path, which the hold now allows.
 ships-by date — from `preorder` on the public preview / tracking payload
 (`preorderHold.publicPreorder`: item names and dates only).
 
+## A size that runs out between checkout and payment
+
+The payment-time stock draw (`sales.service.drawStockForOrder` — the first
+payment of any size, or full settlement) used to flag a short line as a
+pre-order straight away. It now asks the shared rewig decision first
+(`drawFromRewigDonor` → `rewig.service.resolveDonorVariant`, the same call
+checkout and Change Order make): if a size-adjacent sibling base is in stock and
+the brand's Rewig config allows it, the units are drawn from that base **at the
+line's own recorded cost** (a resize is never a revaluation; the order.paid
+journal costs the line from the same snapshot), the line and any Studio job
+already open for it are repointed at the donor with the "resize to …" note, and
+a line that was waiting as a pre-order stops waiting (flag cleared, order
+re-derived, shortfall note pruned). Whole-line only — a line that already drew
+part of its own size is never split across two bases — and savepointed, so a
+failed donor draw leaves the line to the normal shortfall path (pre-order). The
+customer is not told about the resize: she ordered that size and gets it.
+
+
+## Rewig is always tried before anything is called unavailable (owner rule)
+
+Owner directive (Nov 2026): *"Rewig should always be tried before confirming any
+unavailability. ALWAYS."* Every place that decides or tells someone an item is
+unavailable consults the shared rewig decision (`rewig.service`) first:
+
+| Where | Before saying… | How |
+|---|---|---|
+| Checkout, every channel (`createOrderTx`) | "pre-order" | existing donor fallback |
+| Change Order + its preview (`amendment.service`) | "pre-order" | existing substitution |
+| Stock arrival (`preorder-allocation`) | — | primary pass + rewig overflow |
+| Payment-time draw (`drawStockForOrder`) | "pre-order" | `rewig-fill` (draw) |
+| Pre-order hold — status moves, courier booking/moves, QC | "still on pre-order" | `preorderHold({ tryRewig: true })` → `rewig-fill.fillWaitingLinesFromRewig` |
+| Studio "assign stylist" | "This hair isn't in stock" | `rewig-fill` on the job's line |
+| Reinstate a cancelled order (dry run + commit) | "no longer in stock — back as a pre-order" | `resolveDonorVariant` (dry run) / `rewig-fill` (hold) |
+| Customer badges: storefront, cart (styled, base and bundle lines), sales-campaign products and bundles | "pre-order" / "sold out" | `rewigBonusSql` adds stock an adjacent size could be resized from |
+
+`src/modules/sales/rewig-fill.js` is the one implementation of "a donor was
+found — take it": draw (revenue states) or hold (otherwise) at the line's own
+cost, repoint the line and any open Studio job with the resize note, and clear
+the line's pre-order state. Whole line only; savepointed.
+
+**Keeping the passive displays true.** The allocator now also runs when a hold
+is released (`release_reserve` enqueues `stock.received` like a receipt), and an
+hourly sweep (`jobs/schedulers/preorder-rewig-sweep.js`, run mode `event`)
+re-runs the deploy reconcile for every brand — catching what moves no stock at
+all (Rewig adjacency switched on, a mode or listing override changed, a size
+family linked).
+
+**Admin.** The order's **Move to…** dropdown offers Order ready / Dispatched /
+Completed even while an item is waiting, and Logistics keeps **Book courier**
+usable, so staff can trigger the attempt; the server refuses only when no
+adjacent size can fill it.

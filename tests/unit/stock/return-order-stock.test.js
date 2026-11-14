@@ -126,3 +126,42 @@ test("cogsBooked must be exactly true to touch the books", async () => {
   await run(undefined);
   expect(accounting.postEntry).not.toHaveBeenCalled();
 });
+
+// Owner rule: rewig is always tried before an item is confirmed unavailable.
+// A released hold frees sellable units without raising on-hand — they may be
+// exactly what a waiting pre-order, or one a size away, needs — so they are
+// offered to the waiting queue like a receipt.
+test("a released hold is offered to waiting pre-orders (stock.received)", async () => {
+  repo.outstandingReservationForOrder.mockResolvedValue(1); // the order holds one
+  await service.releaseOrderReservation({
+    client: CLIENT,
+    brand: BRAND,
+    variant_id: "v-wig",
+    location_id: "loc-1",
+    quantity: 1,
+    reference_id: "ord-9",
+    user_id: "u1",
+    reason: "order cancelled",
+  });
+  expect(movements).toEqual([
+    expect.objectContaining({ movement_type: "release_reserve", variant_id: "v-wig", quantity: 1 }),
+  ]);
+  expect(outbox.enqueue).toHaveBeenCalledWith(
+    CLIENT,
+    expect.objectContaining({
+      event_type: "stock.received",
+      payload: expect.objectContaining({ variant_id: "v-wig", movement_type: "release_reserve" }),
+      dedup_key: "stock.received:m1",
+    }),
+  );
+});
+
+test("an order holding nothing releases nothing and offers nothing", async () => {
+  repo.outstandingReservationForOrder.mockResolvedValue(0);
+  await service.releaseOrderReservation({
+    client: CLIENT, brand: BRAND, variant_id: "v-wig", location_id: "loc-1",
+    quantity: 1, reference_id: "ord-9", user_id: "u1",
+  });
+  expect(movements).toEqual([]);
+  expect(outbox.enqueue).not.toHaveBeenCalled();
+});

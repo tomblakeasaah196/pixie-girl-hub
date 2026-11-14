@@ -15,6 +15,10 @@
 
 const { ex: exec } = require("../../config/database");
 const { t } = require("../../config/brands");
+// Rewig is tried before an item reads unavailable (owner rule): stock a
+// size-adjacent sibling base could be resized from counts, exactly as on the
+// storefront (catalogue/availability.js).
+const { rewigBonusSql } = require("../catalogue/availability");
 const VALID_STATUSES = new Set([
   "draft",
   "pending_approval",
@@ -402,7 +406,8 @@ async function listProducts({ client, brand, campaign_id }) {
                   WHERE v.styled_id = sp.styled_id
                     AND v.is_active = true AND v.is_deleted = false) bases
           CROSS JOIN LATERAL (
-            SELECT COALESCE(SUM(sl.available), 0)::INTEGER AS live_base_stock
+            SELECT COALESCE(SUM(sl.available), 0)::INTEGER
+                   + ${rewigBonusSql(brand, "bases.src_product_id", "sp")} AS live_base_stock
               FROM ${t(brand, "product_variants")} pv
               JOIN ${t(brand, "stock_levels")} sl      ON sl.variant_id   = pv.variant_id
               JOIN ${t(brand, "stock_locations")} loc  ON loc.location_id = sl.location_id
@@ -415,7 +420,8 @@ async function listProducts({ client, brand, campaign_id }) {
           ) src
        ) vstk ON true
        LEFT JOIN LATERAL (
-         SELECT COALESCE(SUM(sl.available), 0)::INTEGER AS live_base_stock
+         SELECT COALESCE(SUM(sl.available), 0)::INTEGER
+                + ${rewigBonusSql(brand, "COALESCE(sp.base_product_id, scp.product_id)", "sp")} AS live_base_stock
            FROM ${t(brand, "product_variants")} pv
            JOIN ${t(brand, "stock_levels")} sl      ON sl.variant_id   = pv.variant_id
            JOIN ${t(brand, "stock_locations")} loc  ON loc.location_id = sl.location_id

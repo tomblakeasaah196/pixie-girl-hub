@@ -133,10 +133,17 @@ async function applyMovement({ client, brand, input, user_id, postGl = true }) {
   // sale/reserve/return never triggers a pointless sweep.
   // A 'return' (a cancelled / amended order's units back on the shelf) is
   // offered to waiting pre-orders first, exactly like a receipt.
+  // A 'release_reserve' (an unpaid order cancelled, abandoned or changed
+  // letting go of its hold) frees units without raising on-hand — they are
+  // just as sellable, and may be exactly what a waiting pre-order, or one a
+  // size away that rewig could resize from, needs. Owner rule: rewig is always
+  // tried before an item is confirmed unavailable, so freed units are offered
+  // to the waiting queue too.
   const RAISES_ON_HAND = m.movement_type === "receive"
     || m.movement_type === "production_in"
     || m.movement_type === "adjustment_in"
-    || m.movement_type === "return";
+    || m.movement_type === "return"
+    || m.movement_type === "release_reserve";
   if (client && RAISES_ON_HAND && Number(m.quantity) > 0 && m.variant_id) {
     try {
       const outbox = require("../../shared/outbox/outbox");

@@ -98,7 +98,6 @@ import { formatDate, formatDateTime, money } from "@/lib/format";
 import {
   ORDER_STATUS,
   MANUAL_MOVE_STATUSES,
-  PREORDER_HELD_STATUSES,
   statusMoveImpact,
   messagingChannelLabel,
   SALES_CHANNELS,
@@ -947,14 +946,11 @@ export function OrderDetailPage() {
                   className="w-[150px]"
                   options={[
                     { value: "", label: "Move to…" },
-                    // An item still on pre-order holds the parcel moves
-                    // (owner directive, hard block — the API refuses them
-                    // too). The Pre-order card above says what is waiting.
-                    ...MANUAL_MOVE_STATUSES.filter(
-                      (s) =>
-                        !order.is_preorder ||
-                        !PREORDER_HELD_STATUSES.includes(s),
-                    ).map((s) => ({
+                    // Offered even while an item is on pre-order: the server
+                    // first tries to fill it from an adjacent size (rewig is
+                    // always tried before an item is called unavailable) and
+                    // only refuses — with the reason — if none can.
+                    ...MANUAL_MOVE_STATUSES.map((s) => ({
                       value: s,
                       label: ORDER_STATUS[s].label,
                     })),
@@ -1172,8 +1168,9 @@ export function OrderDetailPage() {
                       </span>
                     ) : null}
                     <div className="text-text-muted mt-1">
-                      Can&rsquo;t be marked Order ready, Dispatched or
-                      Completed until it arrives — it moves on by itself when
+                      Order ready, Dispatched and Completed first try to fill
+                      it from an adjacent size; if none can, they&rsquo;re
+                      refused until it arrives — it moves on by itself when
                       the stock is received.
                     </div>
                   </>

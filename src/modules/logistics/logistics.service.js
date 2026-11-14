@@ -331,7 +331,7 @@ async function bookDelivery({ brand, user, request_id, id, input }) {
 
 async function bookDeliveryTx({ brand, user, request_id, id, input }) {
   return transaction(async (client) => {
-    const delivery = await repo.getDelivery({ client, brand, id });
+    let delivery = await repo.getDelivery({ client, brand, id });
     if (!delivery) throw new NotFoundError("Delivery not found");
     if (delivery.status !== "queued")
       throw new ConflictError(`Cannot book a '${delivery.status}' delivery`);
@@ -348,7 +348,11 @@ async function bookDeliveryTx({ brand, user, request_id, id, input }) {
         brand,
         order_id: delivery.order_id,
         action: "booked with a courier",
+        user_id: user?.user_id ?? null,
       });
+      // The hold let go — an adjacent size filled the waiting item. Re-read
+      // so readiness below (and the booking's history note) is the real one.
+      delivery = await repo.getDelivery({ client, brand, id });
     }
     const notReady = delivery.readiness && delivery.readiness !== "ready";
     if (notReady && !input?.acknowledge_not_ready)
@@ -491,6 +495,7 @@ async function advanceDelivery({
         brand,
         order_id: delivery.order_id,
         action: `marked ${to_status.replace(/_/g, " ")}`,
+        user_id: user?.user_id ?? null,
       });
     }
     const allowed = FLOW[delivery.status] || [];

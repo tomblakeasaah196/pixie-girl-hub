@@ -182,14 +182,6 @@ export const MANUAL_MOVE_STATUSES: OrderStatus[] = [
   "completed",
 ];
 
-// Moves an item still on pre-order holds back (owner directive, hard block —
-// src/modules/sales/preorder-hold.js). Mirrors the API's HELD_STATUSES.
-export const PREORDER_HELD_STATUSES: OrderStatus[] = [
-  "order_ready",
-  "dispatched",
-  "completed",
-];
-
 export interface StatusMoveImpact {
   title: string;
   confirmLabel: string;

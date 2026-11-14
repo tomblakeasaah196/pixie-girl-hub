@@ -323,6 +323,13 @@ async function startWorkers() {
     runPendingActionExpirySweep,
   );
   scheduleCron("layaway-reminders", "*/30 * * * *", runLayawayReminders);
+  // Pre-order + rewig safety net (owner rule: rewig is always tried before an
+  // item is confirmed unavailable) — catches what moves no stock, e.g. Rewig
+  // adjacency switched on or a size family linked. Off the hour on purpose.
+  {
+    const { runPreorderRewigSweep } = require("./schedulers/preorder-rewig-sweep");
+    scheduleCron("preorder-rewig-sweep", "23 * * * *", runPreorderRewigSweep);
+  }
   // Abandoned checkouts (Flexi Pay D10): nudge at ~2h, expire self-serve at
   // ~48h (staff channels on the slow lane) — windows read live from
   // installment_settings each run.

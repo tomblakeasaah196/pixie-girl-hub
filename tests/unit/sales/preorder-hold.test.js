@@ -33,6 +33,9 @@ jest.mock("../../../src/modules/service_jobs/service-jobs.repo", () => ({
 jest.mock("../../../src/modules/sales/order-readiness", () => ({
   studioProgress: jest.fn(),
 }));
+jest.mock("../../../src/modules/sales/rewig-fill", () => ({
+  fillWaitingLinesFromRewig: jest.fn(async () => []),
+}));
 
 const salesRepo = require("../../../src/modules/sales/sales.repo");
 const orderComms = require("../../../src/modules/sales/order-comms");
@@ -40,6 +43,7 @@ const logistics = require("../../../src/modules/logistics/logistics.service");
 const serviceJobsRepo = require("../../../src/modules/service_jobs/service-jobs.repo");
 const orderReadiness = require("../../../src/modules/sales/order-readiness");
 const hold = require("../../../src/modules/sales/preorder-hold");
+const rewigFill = require("../../../src/modules/sales/rewig-fill");
 
 const BRAND = "pixiegirl";
 const waitingRow = (extra = {}) => ({
@@ -169,5 +173,34 @@ describe("publicPreorder — the customer's pay / tracking page", () => {
   test("nothing waiting → null", async () => {
     mockQuery.mockResolvedValueOnce({ rows: [{ is_preorder: false, waiting: [] }] });
     expect(await hold.publicPreorder({ brand: BRAND, order_id: "o1" })).toBeNull();
+  });
+});
+
+describe("rewig is tried before the hold refuses (owner rule)", () => {
+  test("an adjacent size fills the waiting item → the move is allowed", async () => {
+    mockQuery
+      .mockResolvedValueOnce({ rows: [waitingRow()] }) // before
+      .mockResolvedValueOnce({ rows: [{ is_preorder: false, waiting: [] }] }); // after the fill
+    rewigFill.fillWaitingLinesFromRewig.mockResolvedValueOnce([{ line_id: "l1" }]);
+    await expect(
+      hold.assertNoPreorderHold({ brand: BRAND, order_id: "o1", action: "dispatched", user_id: "u1" }),
+    ).resolves.toBeUndefined();
+    expect(rewigFill.fillWaitingLinesFromRewig).toHaveBeenCalledWith(
+      expect.objectContaining({ brand: BRAND, order_id: "o1", user_id: "u1" }),
+    );
+  });
+
+  test("nothing can fill it → refused, after trying", async () => {
+    mockQuery.mockResolvedValueOnce({ rows: [waitingRow()] });
+    await expect(
+      hold.assertNoPreorderHold({ brand: BRAND, order_id: "o1", action: "dispatched" }),
+    ).rejects.toMatchObject({ code: "PREORDER_WAITING" });
+    expect(rewigFill.fillWaitingLinesFromRewig).toHaveBeenCalledTimes(1);
+  });
+
+  test("a plain read (customer page, release check) never writes", async () => {
+    mockQuery.mockResolvedValueOnce({ rows: [waitingRow()] });
+    await hold.preorderHold({ brand: BRAND, order_id: "o1" });
+    expect(rewigFill.fillWaitingLinesFromRewig).not.toHaveBeenCalled();
   });
 });

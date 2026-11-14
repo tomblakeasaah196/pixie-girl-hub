@@ -80,6 +80,7 @@ const {
 const salesPostings = require("./sales.postings");
 const { undrawnPreorderUnits } = require("./preorder-cost");
 const preorderHold = require("./preorder-hold");
+const rewigFill = require("./rewig-fill");
 const paidCurrency = require("./paid-currency");
 
 // A payment that takes an order more than this above its total raises
@@ -2180,21 +2181,13 @@ async function drawStockForOrder({
 }
 
 /**
- * Payment-time rewig fallback for a line whose own size is short: draw the
- * units from a size-adjacent sibling base instead, if the brand's rewig rules
- * allow it and one is in stock (rewig.service — the one shared decision).
- *
- * Mirrors the other two call sites: the units go out at the LINE's recorded
- * cost (a resize is never a revaluation — and the order.paid journal costs the
- * line from that same snapshot), the line and any Studio job already opened
- * for it are re-pointed at the unit actually taken, and the note tells the
- * Studio what to resize. A line that was waiting as a pre-order stops waiting,
- * exactly as when the arrival allocator fills it from a sibling.
- *
- * Savepointed and best-effort: any failure leaves the line to the normal
- * shortfall path (pre-order), never the payment. Returns a summary or null.
+ * Payment-time rewig fallback for a line whose own size is short — the shared
+ * rewig-fill (owner rule: rewig is ALWAYS tried before an item is called
+ * unavailable). The caller has just released this order's own hold on the
+ * line's size and failed to draw it, so the whole-line check is already known.
+ * Draws (never holds): this is the payment's own stock draw.
  */
-async function drawFromRewigDonor({
+function drawFromRewigDonor({
   client,
   brand,
   user,
@@ -2204,96 +2197,18 @@ async function drawFromRewigDonor({
   quantity,
   unit_cost_ngn,
 }) {
-  let donor = null;
-  try {
-    donor = await resolveRewigDonor({
-      client,
-      brand,
-      line: { ...line, quantity },
-      location_id,
-    });
-  } catch (err) {
-    logger.warn(
-      { err: err.message, order_id: order.order_id, line_id: line.line_id },
-      "payment rewig: donor lookup failed — line stays short",
-    );
-    return null;
-  }
-  if (!donor) return null;
-  try {
-    await withSavepoint(client, async () => {
-      await stockService.deductForSale({
-        client,
-        brand,
-        variant_id: donor.variant_id,
-        location_id,
-        quantity,
-        reference_id: order.order_id,
-        sales_channel: order.sales_channel,
-        unit_cost_ngn,
-        user_id: user.user_id,
-      });
-      await repo.repointLineVariant({
-        client,
-        brand,
-        line_id: line.line_id,
-        product_id: donor.product_id,
-        variant_id: donor.variant_id,
-        note: `Rewig substitution: fulfil from ${donor.product_name} (${donor.sku}) — resize to ${line.variant_label_snapshot || "the ordered size"}.`,
-      });
-      // Partial payment opens the Studio job at the same instant — it names
-      // the ORDERED size, and its assignment gate would refuse the stylist
-      // while the donor unit sits drawn for this order.
-      await serviceJobsRepo.repointJobsForLine({
-        client,
-        brand,
-        line_id: line.line_id,
-        variant_id: donor.variant_id,
-      });
-      if (line.is_preorder) {
-        await repo.resolvePreorderLines({ client, brand, line_ids: [line.line_id] });
-        await repo.recomputeOrderPreorderState({
-          client,
-          brand,
-          order_id: order.order_id,
-        });
-        await repo.clearShortfallForVariant({
-          client,
-          brand,
-          order_id: order.order_id,
-          variant_id: line.variant_id,
-        });
-      }
-    });
-  } catch (err) {
-    logger.info(
-      { err: err.message, order_id: order.order_id, donor_sku: donor.sku },
-      "payment rewig: donor draw failed — line stays short",
-    );
-    return null;
-  }
-  const from_variant_id = line.variant_id;
-  // Keep the in-memory row in step for anything later in this request.
-  line.product_id = donor.product_id;
-  line.variant_id = donor.variant_id;
-  line.is_preorder = false;
-  logger.info(
-    {
-      order_id: order.order_id,
-      line_id: line.line_id,
-      from_variant_id,
-      donor_sku: donor.sku,
-      quantity,
-    },
-    "payment rewig: units drawn from size-adjacent sibling base",
-  );
-  return {
-    line_id: line.line_id,
-    from_variant_id,
-    to_variant_id: donor.variant_id,
-    donor_sku: donor.sku,
+  return rewigFill.fillLineFromRewig({
+    client,
+    brand,
+    user_id: user && user.user_id,
+    order,
+    line,
+    location_id,
+    mode: "deduct",
     quantity,
-  };
+    unit_cost_ngn,
+    skipOwnSizeCheck: true,
+  });
 }
 
 async function markPaid({ client, brand, user, _request_id, order }) {
@@ -2510,7 +2425,23 @@ async function restoreOrder({ brand, user, request_id, id, confirm = false }) {
             [line.variant_id, loc.location_id],
           );
           const available = rows[0] ? Number(rows[0].available) : 0;
-          if (available < line.quantity) {
+          // Rewig is tried before an item is called unavailable (owner rule):
+          // a size-adjacent sibling that can cover the line means it comes
+          // back resized, not as a pre-order. Read-only here — the commit
+          // below does the fill.
+          const donor =
+            available < line.quantity
+              ? await rewigService
+                  .resolveDonorVariant({
+                    client,
+                    brand,
+                    line,
+                    quantity: line.quantity,
+                    location_id: loc.location_id,
+                  })
+                  .catch(() => null)
+              : null;
+          if (available < line.quantity && !donor) {
             short.push({
               line_id: line.line_id,
               variant_id: line.variant_id,
@@ -2556,6 +2487,18 @@ async function restoreOrder({ brand, user, request_id, id, confirm = false }) {
         } catch (err) {
           await client.query("ROLLBACK TO SAVEPOINT pgh_restore");
           await client.query("RELEASE SAVEPOINT pgh_restore").catch(() => {});
+          // Its own size can't be re-held — try a size-adjacent sibling
+          // before bringing it back as a pre-order (owner rule).
+          const filled = await rewigFill.fillLineFromRewig({
+            client,
+            brand,
+            user_id: user.user_id,
+            order,
+            line,
+            location_id: loc.location_id,
+            mode: "reserve",
+          });
+          if (filled) continue;
           restoredPreorderLines.push(line);
           logger.info(
             { err: err.message, order_id: id, line_id: line.line_id },
@@ -2932,6 +2875,7 @@ async function setOrderStatus({ brand, user, request_id, id, status }) {
         brand,
         order_id: id,
         action: status,
+        user_id: user.user_id,
       });
     }
     // (2) A retail-only order is never stylist work: it goes paid → ready →

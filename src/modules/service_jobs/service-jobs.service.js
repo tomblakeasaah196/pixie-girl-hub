@@ -988,6 +988,35 @@ async function notifyUser({
  * Returns null when the wig is accounted for (or no wig is involved), else a
  * reason object the caller turns into a refusal.
  */
+/** Fill the job's order line from a size-adjacent sibling (rewig-fill). */
+async function fillJobLineFromRewig({ client, brand, job, location_id }) {
+  try {
+    const salesRepo = require("../sales/sales.repo");
+    const order = await salesRepo.findById({
+      client,
+      brand,
+      id: job.sales_order_id,
+    });
+    const line =
+      order && (order.lines || []).find((l) => l.line_id === job.sales_order_line_id);
+    if (!line) return null;
+    return await require("../sales/rewig-fill").fillLineFromRewig({
+      client,
+      brand,
+      user_id: null,
+      order,
+      line,
+      location_id,
+    });
+  } catch (err) {
+    logger.warn(
+      { err: err.message, job_id: job.job_id },
+      "studio gate: rewig fill attempt failed",
+    );
+    return null;
+  }
+}
+
 async function wigAccountabilityProblem({ client, brand, job }) {
   const variant_id = job.reserved_variant_id || job.hair_variant_id;
   // No tracked variant at all — the customer brought their own hair, or the
@@ -1022,8 +1051,22 @@ async function wigAccountabilityProblem({ client, brand, job }) {
       reference_id: job.sales_order_id,
     });
     if (held > 0) return null;
-    // Neither. The sale never took a unit and never held one, which means the
-    // hair was not in stock when it sold.
+    // Neither. Before saying the hair isn't in stock, try a size-adjacent
+    // sibling base (owner rule: rewig is ALWAYS tried before an item is
+    // confirmed unavailable). rewig-fill draws (paid) or holds (unpaid) the
+    // donor unit for this order and re-points the line AND this job at it,
+    // so the stylist gets a real wig with the "resize to …" note.
+    if (job.sales_order_line_id) {
+      const filled = await fillJobLineFromRewig({
+        client,
+        brand,
+        job,
+        location_id: loc.location_id,
+      });
+      if (filled) return null;
+    }
+    // Still nothing. The sale never took a unit and never held one, and no
+    // adjacent size can stand in — the hair genuinely isn't in stock.
     return {
       code: "WIG_NOT_IN_STOCK",
       variant_id,
@@ -1844,6 +1887,9 @@ async function recordQc({ brand, user, request_id, id, input }) {
               client,
               brand,
               order_id: before.sales_order_id,
+              // Try an adjacent size before holding the order (owner rule).
+              tryRewig: true,
+              user_id: user && user.user_id,
             })
           : null;
         orderReady = progress.ready && !held;

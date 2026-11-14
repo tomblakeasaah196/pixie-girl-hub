@@ -96,9 +96,10 @@ export function BookDeliveryModal({
   // to be deliberate. The API refuses without the acknowledgement, and the
   // reason is written to the delivery's timeline.
   const notReady = Boolean(delivery.readiness && delivery.readiness !== "ready");
-  // ...except a waiting pre-order item: a hard block, there is nothing to hand
-  // a courier yet. The API refuses it with no acknowledgement; the order is
-  // released automatically when the stock is received.
+  // A waiting pre-order item is a hard block — but the server first tries to
+  // fill it from an adjacent size (rewig is always tried before an item is
+  // called unavailable), so booking stays possible: it either resizes the
+  // item in and books, or refuses with the reason.
   const preorderBlocked = delivery.readiness === "awaiting_preorder";
   const [notReadyReason, setNotReadyReason] = useState("");
 
@@ -157,7 +158,7 @@ export function BookDeliveryModal({
             </Button>
             <Button
               variant="primary"
-              disabled={!canContinue || preorderBlocked}
+              disabled={!canContinue}
               onClick={() => setStep("review")}
               icon={<ArrowLeft className="w-4 h-4 rotate-180" />}
             >
@@ -171,7 +172,7 @@ export function BookDeliveryModal({
             </Button>
             <Button
               variant="primary"
-              disabled={book.isPending || preorderBlocked}
+              disabled={book.isPending}
               onClick={confirm}
               icon={book.isPending ? <Loader2 className="w-4 h-4 animate-spin" /> : <CheckCircle2 className="w-4 h-4" />}
             >
@@ -189,18 +190,19 @@ export function BookDeliveryModal({
         <div className="space-y-5">
           {preorderBlocked && (
             <div
-              role="alert"
-              className="rounded-xl border border-danger/40 bg-danger/[0.07] p-3 flex items-start gap-2"
+              role="status"
+              className="rounded-xl border border-warn/40 bg-warn/[0.07] p-3 flex items-start gap-2"
             >
-              <CircleAlert className="w-4 h-4 text-danger shrink-0 mt-px" />
+              <CircleAlert className="w-4 h-4 text-warn shrink-0 mt-px" />
               <div className="text-[12px]">
-                <div className="font-medium text-danger">
-                  Can&rsquo;t book yet — an item is still on pre-order
+                <div className="font-medium text-warn">
+                  An item on this order is still on pre-order
                 </div>
                 <div className="text-text-muted">
-                  This parcel can&rsquo;t be handed to a courier until the
-                  pre-ordered item arrives. The order is released
-                  automatically when the stock is received.
+                  Booking first tries to fill it from an adjacent size. If
+                  none can, the booking is refused until the item arrives —
+                  the order is released automatically when the stock is
+                  received.
                 </div>
               </div>
             </div>

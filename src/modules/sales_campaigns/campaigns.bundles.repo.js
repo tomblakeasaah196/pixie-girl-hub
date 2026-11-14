@@ -16,6 +16,10 @@
 
 const { query } = require("../../config/database");
 const { t } = require("../../config/brands");
+// Rewig is tried before a bundle reads unbuildable (owner rule): each
+// component also counts stock a size-adjacent sibling base could be resized
+// from, exactly as on the storefront (catalogue/availability.js).
+const { rewigBonusSql } = require("../catalogue/availability");
 function ex(client) {
   return client ? client.query.bind(client) : query;
 }
@@ -140,11 +144,12 @@ async function listCampaignBundles({ client, brand, campaign_id }) {
            COALESCE(
              CASE
                WHEN bop.variant_id IS NOT NULL THEN
-                 (SELECT SUM(sl.available)
+                 COALESCE((SELECT SUM(sl.available)
                     FROM ${t(brand, "stock_levels")} sl
                     JOIN ${t(brand, "stock_locations")} loc ON loc.location_id = sl.location_id
                    WHERE sl.variant_id = bop.variant_id
-                     AND loc.available_for_storefront = true)
+                     AND loc.available_for_storefront = true), 0)
+                 + ${rewigBonusSql(brand, `(SELECT pvp.product_id FROM ${t(brand, "product_variants")} pvp WHERE pvp.variant_id = bop.variant_id)`, "sp")}
                WHEN bop.styled_id IS NOT NULL AND EXISTS (
                       SELECT 1 FROM ${t(brand, "styled_product_variants")} v0
                        WHERE v0.styled_id = sp.styled_id
@@ -155,7 +160,8 @@ async function listCampaignBundles({ client, brand, campaign_id }) {
                            WHERE v.styled_id = sp.styled_id
                              AND v.is_active = true AND v.is_deleted = false) bases
                    CROSS JOIN LATERAL (
-                     SELECT COALESCE(SUM(sl.available), 0) AS available
+                     SELECT COALESCE(SUM(sl.available), 0)
+                            + ${rewigBonusSql(brand, "bases.src_product_id", "sp")} AS available
                        FROM ${t(brand, "product_variants")} pv
                        JOIN ${t(brand, "stock_levels")} sl ON sl.variant_id = pv.variant_id
                        JOIN ${t(brand, "stock_locations")} loc ON loc.location_id = sl.location_id
@@ -167,7 +173,8 @@ async function listCampaignBundles({ client, brand, campaign_id }) {
                         AND pv.is_active = true
                    ) src)
                ELSE
-                 (SELECT SUM(sl.available)
+                 ${rewigBonusSql(brand, "COALESCE(sp.base_product_id, bop.product_id)", "sp")}
+                 + COALESCE((SELECT SUM(sl.available)
                     FROM ${t(brand, "stock_levels")} sl
                     JOIN ${t(brand, "stock_locations")} loc ON loc.location_id = sl.location_id
                    WHERE sl.variant_id = COALESCE(
@@ -179,7 +186,7 @@ async function listCampaignBundles({ client, brand, campaign_id }) {
                              ORDER BY pv.is_default DESC, pv.display_order ASC
                              LIMIT 1)
                          )
-                     AND loc.available_for_storefront = true)
+                     AND loc.available_for_storefront = true), 0)
              END,
              0
            ) / GREATEST(bop.quantity, 1)

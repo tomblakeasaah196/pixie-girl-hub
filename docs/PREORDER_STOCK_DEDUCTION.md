@@ -228,3 +228,20 @@ jobs) keeps its manual path, which the hold now allows.
 ships-by date — from `preorder` on the public preview / tracking payload
 (`preorderHold.publicPreorder`: item names and dates only).
 
+## A size that runs out between checkout and payment
+
+The payment-time stock draw (`sales.service.drawStockForOrder` — the first
+payment of any size, or full settlement) used to flag a short line as a
+pre-order straight away. It now asks the shared rewig decision first
+(`drawFromRewigDonor` → `rewig.service.resolveDonorVariant`, the same call
+checkout and Change Order make): if a size-adjacent sibling base is in stock and
+the brand's Rewig config allows it, the units are drawn from that base **at the
+line's own recorded cost** (a resize is never a revaluation; the order.paid
+journal costs the line from the same snapshot), the line and any Studio job
+already open for it are repointed at the donor with the "resize to …" note, and
+a line that was waiting as a pre-order stops waiting (flag cleared, order
+re-derived, shortfall note pruned). Whole-line only — a line that already drew
+part of its own size is never split across two bases — and savepointed, so a
+failed donor draw leaves the line to the normal shortfall path (pre-order). The
+customer is not told about the resize: she ordered that size and gets it.
+

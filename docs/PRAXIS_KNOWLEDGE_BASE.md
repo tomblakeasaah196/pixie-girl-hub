@@ -1026,8 +1026,11 @@ Girl only, while switched on in Config) · **Categories** · **Collections** ·
   listing" beats the brand setting**, so a listing set that way never substitutes
   even while adjacency is on everywhere else. The substitution applies on every
   channel that raises an order: storefront, sales campaigns, WhatsApp/Instagram
-  order links, **the Sales → Quick Sale form and Quotations**, and **changing an
-  already-placed order** (Sales → order → Change Order). A change that swaps an
+  order links, **the Sales → Quick Sale form and Quotations**, **changing an
+  already-placed order** (Sales → order → Change Order), and **taking a
+  payment** — if the size sold out between checkout and the payment landing,
+  the payment draws the adjacent size instead of turning the item into a
+  pre-order. A change that swaps an
   out-of-stock size for one an adjacent base can fill takes the units from that
   base instead of writing the line as a pre-order. When it fires, the order line
   is repointed to the sibling SKU actually taken off the shelf and carries a note

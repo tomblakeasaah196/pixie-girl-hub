@@ -2031,6 +2031,7 @@ async function drawStockForOrder({
 
   const shortfallLines = [];
   const shortLineIds = [];
+  const substitutedLines = [];
   for (const line of variantLines) {
     // Re-settlement guard. An order can draw its stock twice over its life —
     // once when it first commits (partial payment) and again if the total
@@ -2126,6 +2127,31 @@ async function drawStockForOrder({
     } catch (err) {
       await client.query("ROLLBACK TO SAVEPOINT pgh_deduct");
       await client.query("RELEASE SAVEPOINT pgh_deduct").catch(() => {});
+      // Rewig adjacency (000088): before calling the line a pre-order, try a
+      // size-adjacent sibling base — the same decision checkout (createOrderTx)
+      // and Change Order (amendment.service) already make. Without it, a size
+      // that ran out between checkout and payment went straight to "pre-order"
+      // with a resizable unit on the shelf, and sat there until the next stock
+      // receipt or the deploy sweep happened to run the allocator's overflow.
+      // Whole-line only: a line that already drew some of its own size is not
+      // split across two bases.
+      const substituted =
+        alreadyDrawn === 0
+          ? await drawFromRewigDonor({
+              client,
+              brand,
+              user,
+              order,
+              line,
+              location_id: loc.location_id,
+              quantity: toDeduct,
+              unit_cost_ngn: costForCogs,
+            })
+          : null;
+      if (substituted) {
+        substitutedLines.push(substituted);
+        continue;
+      }
       shortfallLines.push({
         variant_id: line.variant_id,
         quantity: toDeduct,
@@ -2150,7 +2176,124 @@ async function drawStockForOrder({
         line_ids: shortLineIds,
       })
     : [];
-  return { shortfallLines, preorderedLineIds };
+  return { shortfallLines, preorderedLineIds, substitutedLines };
+}
+
+/**
+ * Payment-time rewig fallback for a line whose own size is short: draw the
+ * units from a size-adjacent sibling base instead, if the brand's rewig rules
+ * allow it and one is in stock (rewig.service — the one shared decision).
+ *
+ * Mirrors the other two call sites: the units go out at the LINE's recorded
+ * cost (a resize is never a revaluation — and the order.paid journal costs the
+ * line from that same snapshot), the line and any Studio job already opened
+ * for it are re-pointed at the unit actually taken, and the note tells the
+ * Studio what to resize. A line that was waiting as a pre-order stops waiting,
+ * exactly as when the arrival allocator fills it from a sibling.
+ *
+ * Savepointed and best-effort: any failure leaves the line to the normal
+ * shortfall path (pre-order), never the payment. Returns a summary or null.
+ */
+async function drawFromRewigDonor({
+  client,
+  brand,
+  user,
+  order,
+  line,
+  location_id,
+  quantity,
+  unit_cost_ngn,
+}) {
+  let donor = null;
+  try {
+    donor = await resolveRewigDonor({
+      client,
+      brand,
+      line: { ...line, quantity },
+      location_id,
+    });
+  } catch (err) {
+    logger.warn(
+      { err: err.message, order_id: order.order_id, line_id: line.line_id },
+      "payment rewig: donor lookup failed — line stays short",
+    );
+    return null;
+  }
+  if (!donor) return null;
+  try {
+    await withSavepoint(client, async () => {
+      await stockService.deductForSale({
+        client,
+        brand,
+        variant_id: donor.variant_id,
+        location_id,
+        quantity,
+        reference_id: order.order_id,
+        sales_channel: order.sales_channel,
+        unit_cost_ngn,
+        user_id: user.user_id,
+      });
+      await repo.repointLineVariant({
+        client,
+        brand,
+        line_id: line.line_id,
+        product_id: donor.product_id,
+        variant_id: donor.variant_id,
+        note: `Rewig substitution: fulfil from ${donor.product_name} (${donor.sku}) — resize to ${line.variant_label_snapshot || "the ordered size"}.`,
+      });
+      // Partial payment opens the Studio job at the same instant — it names
+      // the ORDERED size, and its assignment gate would refuse the stylist
+      // while the donor unit sits drawn for this order.
+      await serviceJobsRepo.repointJobsForLine({
+        client,
+        brand,
+        line_id: line.line_id,
+        variant_id: donor.variant_id,
+      });
+      if (line.is_preorder) {
+        await repo.resolvePreorderLines({ client, brand, line_ids: [line.line_id] });
+        await repo.recomputeOrderPreorderState({
+          client,
+          brand,
+          order_id: order.order_id,
+        });
+        await repo.clearShortfallForVariant({
+          client,
+          brand,
+          order_id: order.order_id,
+          variant_id: line.variant_id,
+        });
+      }
+    });
+  } catch (err) {
+    logger.info(
+      { err: err.message, order_id: order.order_id, donor_sku: donor.sku },
+      "payment rewig: donor draw failed — line stays short",
+    );
+    return null;
+  }
+  const from_variant_id = line.variant_id;
+  // Keep the in-memory row in step for anything later in this request.
+  line.product_id = donor.product_id;
+  line.variant_id = donor.variant_id;
+  line.is_preorder = false;
+  logger.info(
+    {
+      order_id: order.order_id,
+      line_id: line.line_id,
+      from_variant_id,
+      donor_sku: donor.sku,
+      quantity,
+    },
+    "payment rewig: units drawn from size-adjacent sibling base",
+  );
+  return {
+    line_id: line.line_id,
+    from_variant_id,
+    to_variant_id: donor.variant_id,
+    donor_sku: donor.sku,
+    quantity,
+  };
 }
 
 async function markPaid({ client, brand, user, _request_id, order }) {

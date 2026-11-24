@@ -197,6 +197,15 @@ router.delete("/content/:postId", can("approve"), controller.deleteContent);
 // ever contacted (see studio.service.js#fetchOEmbed).
 router.get("/oembed", can("view"), controller.oembed);
 
+// Home → Signature "Select featured products" picker: search the live catalogue
+// (?q=, paged) or resolve the saved picks (?ids=, in saved order). Read-only;
+// saving the picks is the normal page draft save.
+router.get(
+  "/featured-products",
+  can("view"),
+  controller.listFeaturedProducts,
+);
+
 // Section template library for the page composer.
 router.get("/section-templates", can("view"), controller.listSectionTemplates);
 

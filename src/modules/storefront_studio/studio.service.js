@@ -319,6 +319,55 @@ function listSectionTemplates() {
   return repo.listSectionTemplates({});
 }
 
+// ── Featured products (home → Signature carousel) ──────────
+// The picker in Studio → Pages → Home → Signature. It reads the SAME live +
+// storefront-visible styled-product query the website uses (no second copy of
+// the visibility / pricing / availability rules), so a product offered here is
+// by construction one a customer can open — and a product that later goes
+// hidden simply stops resolving, which is how the Studio flags it.
+//
+//   • search  — `q`: type-ahead over the catalogue, newest published first.
+//               (Hiding already-picked products is done in the picker itself —
+//               instant, and no refetch/scroll-reset on every tick.)
+//   • resolve — `ids`: the saved picks, back in the saved order, so the
+//               summary strip and the Order step can show names/photos.
+//
+// Lazy require: storefront.service pulls in sales/invoicing/etc.; loading it
+// at module scope would make every Studio import pay for that graph.
+async function listFeaturedProducts({
+  brand,
+  q,
+  ids,
+  page = 1,
+  page_size = 24,
+}) {
+  const storefront = require("../storefront/storefront.service");
+  const res = await storefront.listProducts({
+    brand,
+    filters: { q, ids },
+    page,
+    page_size,
+  });
+  return {
+    data: (res.data || []).map((p) => ({
+      styled_id: p.styled_id,
+      styled_code: p.styled_code,
+      name: p.name,
+      slug: p.slug,
+      cover_image_url: p.cover_image_url ?? null,
+      effective_price_ngn: p.effective_price_ngn,
+      effective_price_usd: p.effective_price_usd,
+      availability: p.availability ?? null,
+    })),
+    meta: {
+      page: res.page,
+      page_size: res.page_size,
+      total: res.total,
+      has_more: res.page * res.page_size < res.total,
+    },
+  };
+}
+
 // ── Branding image upload (logo / favicon / OG) ────────────
 // Stored via the shared storage service; the returned URL is written into the
 // theme tokens by the Branding tab — dark/light logo (--logo-url-dark /
@@ -718,6 +767,7 @@ async function deleteContentPost({ brand, user, request_id, post_id }) {
 }
 
 module.exports = {
+  listFeaturedProducts,
   getThemes,
   saveThemeDraft,
   publishTheme,

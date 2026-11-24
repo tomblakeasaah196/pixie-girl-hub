@@ -2,6 +2,7 @@ import { createServerFn } from "@tanstack/react-start";
 import { getRequest } from "@tanstack/react-start/server";
 import { api } from "./api";
 import { brandFromHost, type BrandKey } from "./brand";
+import { featuredProductIds } from "./home-content";
 import {
   getProducts,
   getProduct,
@@ -181,6 +182,26 @@ export const ssrHome = createServerFn({ method: "GET", strict: false }).handler(
       shades = (unwrap(shadeR.value) as unknown[]) ?? [];
     if (bundleR.status === "fulfilled")
       bundles = (unwrap(bundleR.value) as unknown[]) ?? [];
+
+    // Studio → Home → Signature → "Select featured products": when the team has
+    // hand-picked products, the carousel shows exactly those, in their order.
+    // The Hub returns only products that are live + visible, so one that was
+    // hidden/unpublished after being picked simply drops out. If nothing
+    // curated resolves (none picked, all offline, or the call fails) we keep
+    // the newest-published set fetched above — the carousel is never empty.
+    const featuredIds = featuredProductIds(homeSlots);
+    if (featuredIds.length) {
+      try {
+        const featuredR = await getProducts(
+          `?ids=${featuredIds.join(",")}&page=1&page_size=${featuredIds.length}`,
+          ctx,
+        );
+        const curated = (unwrap(featuredR) as ProductCard[]) ?? [];
+        if (curated.length) products = curated;
+      } catch {
+        /* keep the newest-published fallback */
+      }
+    }
 
     return { brand, homeSlots, products, shades, bundles };
   },

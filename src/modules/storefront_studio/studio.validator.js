@@ -21,15 +21,44 @@ const navDraftSchema = z.object({
   socials: z.record(z.any()).default({}),
 });
 
-const pageDraftSchema = z.object({
-  page_key: z.string().min(1).max(60),
-  template_key: z.string().min(1).max(80),
-  url_path: z.string().min(1).max(200),
-  meta_title: z.string().max(200).nullish(),
-  meta_description: z.string().max(500).nullish(),
-  og_image_url: z.string().max(1000).nullish(),
-  slots: z.record(z.any()).default({}),
-});
+// Home → Signature carousel: the hand-picked "featured products". Stored in the
+// page slots as `signature.product_ids` (styled_product ids, in display order).
+// The Studio picker already stops at 8, but the API is the real gate — a
+// hand-built request can't save a 9th, a duplicate, or a non-id.
+const FEATURED_PRODUCTS_MAX = 8;
+const UUID_RE =
+  /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+function checkFeaturedProducts(page, ctx) {
+  if (page.page_key !== "home") return;
+  const sig = page.slots && page.slots.signature;
+  if (!sig || typeof sig !== "object" || sig.product_ids === undefined) return;
+  const ids = sig.product_ids;
+  const issue = (message) =>
+    ctx.addIssue({
+      code: z.ZodIssueCode.custom,
+      path: ["slots", "signature", "product_ids"],
+      message,
+    });
+  if (!Array.isArray(ids) || ids.some((x) => typeof x !== "string" || !UUID_RE.test(x)))
+    return issue("Featured products must be a list of products from the catalogue.");
+  if (new Set(ids.map((x) => x.toLowerCase())).size !== ids.length)
+    return issue("Each featured product can only be picked once.");
+  if (ids.length > FEATURED_PRODUCTS_MAX)
+    return issue(`Pick at most ${FEATURED_PRODUCTS_MAX} featured products.`);
+}
+
+const pageDraftSchema = z
+  .object({
+    page_key: z.string().min(1).max(60),
+    template_key: z.string().min(1).max(80),
+    url_path: z.string().min(1).max(200),
+    meta_title: z.string().max(200).nullish(),
+    meta_description: z.string().max(500).nullish(),
+    og_image_url: z.string().max(1000).nullish(),
+    slots: z.record(z.any()).default({}),
+  })
+  .superRefine(checkFeaturedProducts);
 
 const popupDraftSchema = z.object({
   popup_key: z.string().min(1).max(60),
@@ -174,4 +203,5 @@ module.exports = {
   popupDraftSchema,
   contentPostSchema,
   contentBlockSchema,
+  FEATURED_PRODUCTS_MAX,
 };

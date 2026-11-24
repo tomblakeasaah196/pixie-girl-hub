@@ -85,6 +85,18 @@ async function listProducts({ brand, filters = {}, page = 1, page_size = 24 }) {
   ];
   const params = [];
   let i = 1;
+  // Hand-picked set (the Studio "featured products" for the home carousel).
+  // An array — even an EMPTY one — means "only these", so a garbage/empty list
+  // matches nothing rather than widening to the whole catalogue. The result is
+  // returned in the order the ids were given (see ORDER BY below). It still
+  // sits behind the live + visible + not-deleted predicate above, so a product
+  // that was hidden or unpublished after being picked simply drops out.
+  let idsParam = null;
+  if (Array.isArray(filters.ids)) {
+    idsParam = i;
+    where.push(`s.styled_id = ANY($${i++}::uuid[])`);
+    params.push(filters.ids);
+  }
   if (filters.category_slug) {
     where.push(`cat.slug = $${i++}`);
     params.push(filters.category_slug);
@@ -143,6 +155,9 @@ async function listProducts({ brand, filters = {}, page = 1, page_size = 24 }) {
   // Stock is variant-aware (styledStockSql): each colour×size variant reads
   // its own base, so a card stays purchasable while ANY size has stock.
   const stock = styledStockSql(brand, "s");
+  const orderSql = idsParam
+    ? `array_position($${idsParam}::uuid[], s.styled_id), s.name`
+    : "s.published_at DESC NULLS LAST, s.name";
   const { rows } = await query(
     `SELECT s.styled_id, s.styled_code, s.name, s.slug, s.short_description,
             s.retail_price_ngn, s.retail_price_usd, s.compare_at_price_ngn,
@@ -162,7 +177,7 @@ async function listProducts({ brand, filters = {}, page = 1, page_size = 24 }) {
        ${stock.joins}
        ${fromPriceLateral(brand)}
       ${whereSql}
-      ORDER BY s.published_at DESC NULLS LAST, s.name
+      ORDER BY ${orderSql}
       LIMIT $${i++} OFFSET $${i}`,
     [...params, page_size, offset],
   );

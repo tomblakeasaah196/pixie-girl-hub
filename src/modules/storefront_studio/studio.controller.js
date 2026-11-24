@@ -6,6 +6,7 @@
 "use strict";
 
 const service = require("./studio.service");
+const { parseIdList } = require("../storefront/id-list");
 
 async function getThemes(req, res) {
   res.json({ data: await service.getThemes({ brand: req.brand }) });
@@ -211,6 +212,23 @@ async function oembed(req, res) {
 async function previewInfo(req, res) {
   res.json({ data: await service.previewInfo({ brand: req.brand }) });
 }
+// Featured-products picker. `ids` → resolve the saved picks (in order);
+// otherwise `q` searches the live catalogue (newest published first).
+async function listFeaturedProducts(req, res) {
+  const page = Math.max(1, parseInt(req.query.page || "1", 10) || 1);
+  const page_size = Math.min(
+    Math.max(1, parseInt(req.query.page_size || "24", 10) || 24),
+    48,
+  );
+  const out = await service.listFeaturedProducts({
+    brand: req.brand,
+    q: req.query.q ? String(req.query.q).slice(0, 120) : undefined,
+    ids: parseIdList(req.query.ids, { max: 8 }),
+    page,
+    page_size,
+  });
+  res.json(out);
+}
 async function listRevisions(req, res) {
   res.json({ data: await service.listRevisions({ brand: req.brand }) });
 }
@@ -226,6 +244,7 @@ async function rollbackRevision(req, res) {
 }
 
 module.exports = {
+  listFeaturedProducts,
   getThemes,
   saveThemeDraft,
   publishTheme,

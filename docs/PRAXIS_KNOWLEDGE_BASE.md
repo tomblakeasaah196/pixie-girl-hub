@@ -2148,6 +2148,22 @@ fonts, colours, favicons, and vocabulary (button text, page copy).
 - *Preview the storefront on a phone / tablet / desktop frame?* Storefront
   Studio → **Preview** (device-size toggle).
 - *Reword storefront buttons/labels?* Storefront Studio → **Content** / vocabulary.
+- *Choose which products appear in the home page carousel under the hero
+  ("The house edit" / Signature collection)?* Storefront Studio → **Pages** →
+  **Home** → open the **Signature** section. After the Eyebrow and Heading
+  there is a **Select featured products** button (it reads **Edit featured
+  products** once you've picked some). It opens a two-step window:
+  **1. Pick** — search by name, code or colour and tap a product to add it. You
+  can pick **up to 8**; a product you've picked leaves the suggestions and moves
+  into the **Selected** strip (tap its ✕ to put it back). Only products that are
+  live and visible on the website are offered. **2. Order** — drag the handle (or
+  use the ▲▼ arrows) to set the order; **#1 is the first card** customers see.
+  Press **Save featured products**, then **Save draft** and **Publish** on the
+  page, because it's part of the page draft. **Clear** (or saving with nothing
+  picked) goes back to the automatic carousel, which shows your 8 newest
+  published products. If a product you featured is later hidden or unpublished,
+  the website skips it and the Signature section shows a warning so you can
+  replace it.
 - *Create or edit a website popup (newsletter, promo, exit-intent)?* Storefront
   Studio → **Popups** → pick one from the list (or **+ New popup**). Set what it
   says, when it shows (trigger, who sees it, how often), then **Save draft** and

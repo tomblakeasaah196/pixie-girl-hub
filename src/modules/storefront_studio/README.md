@@ -27,6 +27,28 @@ or quoted** — which is what lets Praxis stay honest. The editor derives the
 slug, reading time and empty SEO fields (see `content-helpers.js`), so an
 operator only types a title and the answer/body.
 
+## Featured products (home → Signature carousel)
+
+The home carousel under the hero can be hand-curated: Pages → Home →
+**Signature** → **Select featured products** (`FeaturedProductsField.tsx`).
+A two-step modal — **Pick** (search, max 8; picked products leave the
+suggestions) then **Order** (drag / arrows).
+
+- **Storage:** the picks are styled-product ids, in display order, in the page
+  slots at `signature.product_ids`. No new table or migration — it rides the
+  normal page draft → publish → revision flow, so rollback restores it too.
+- **Cap:** 8, enforced by the API (`checkFeaturedProducts` in
+  `studio.validator.js`: ≤ 8, unique, UUIDs — home page only), not just the UI.
+- **Picker data:** `GET /featured-products` (permission `storefront_studio.view`)
+  reuses the public storefront product query, so it only ever offers products a
+  customer can open (`status = 'live'` AND `is_visible_storefront`). `?q=` pages
+  the live catalogue; `?ids=` resolves the saved picks in saved order (picks that
+  no longer resolve are how the Studio detects a product that went offline).
+- **Storefront:** `ssrHome` reads `signature.product_ids` and asks the public
+  `/products?ids=…` for exactly those, in order (`array_position`). Anything not
+  live is dropped; if nothing resolves — or no picks were made — the carousel
+  keeps the newest-published 8 it always showed, so it is never empty.
+
 ## Looping hero video ("living image")
 
 `POST /upload-video` takes one raw clip (multipart `file` + `trim_start`,

@@ -11,7 +11,13 @@
  * backend resolves it from req.brand - we don't pass it per call.
  */
 
-import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import {
+  keepPreviousData,
+  useInfiniteQuery,
+  useMutation,
+  useQuery,
+  useQueryClient,
+} from "@tanstack/react-query";
 import { api } from "@/lib/api";
 import { useBusinessStore } from "@/stores/business";
 
@@ -379,6 +385,78 @@ export function useRollbackRevision() {
     // Rollback restores a draft for whichever entity -> refresh all studio data.
     onSuccess: () =>
       qc.invalidateQueries({ queryKey: ["storefront-studio"] }),
+  });
+}
+
+// -- Featured products (Home → Signature carousel picker) ---
+/** Hard cap on hand-picked carousel products. Mirrors the API's validator and
+ *  the storefront loader — change all three together. */
+export const FEATURED_PRODUCTS_MAX = 8;
+
+/** A live, storefront-visible styled product, as the picker needs it. */
+export interface FeaturedProduct {
+  styled_id: string;
+  styled_code?: string | null;
+  name: string;
+  slug: string;
+  cover_image_url: string | null;
+  effective_price_ngn?: string | number | null;
+  effective_price_usd?: string | number | null;
+  availability?: { state: "in_stock" | "preorder" | "out_of_stock" } | null;
+}
+interface FeaturedProductsPage {
+  data: FeaturedProduct[];
+  meta: { page: number; page_size: number; total: number; has_more: boolean };
+}
+
+const FEATURED_PAGE_SIZE = 24;
+
+/** Type-ahead over the live catalogue, newest published first, paged. Picked
+ *  products are hidden by the picker itself (client-side), so the query key is
+ *  just the search text — ticking a product never refetches or resets scroll. */
+export function useFeaturedProductSearch(q: string, enabled: boolean) {
+  const brand = useActiveBrand();
+  return useInfiniteQuery({
+    queryKey: [...key("featured-search", brand), q],
+    enabled,
+    initialPageParam: 1,
+    staleTime: 30_000,
+    placeholderData: keepPreviousData,
+    queryFn: ({ pageParam }) => {
+      const p = new URLSearchParams({
+        page: String(pageParam),
+        page_size: String(FEATURED_PAGE_SIZE),
+      });
+      if (q) p.set("q", q);
+      return api.get<FeaturedProductsPage>(
+        `/storefront-studio/featured-products?${p.toString()}`,
+      );
+    },
+    getNextPageParam: (last) =>
+      last.meta.has_more ? last.meta.page + 1 : undefined,
+  });
+}
+
+/** Query key for the saved picks — also used to seed the cache after a save so
+ *  the summary strip renders instantly instead of flashing a skeleton. */
+export function featuredResolveKey(brand: string | null, ids: string[]) {
+  return [...key("featured-resolve", brand), ids.join(",")];
+}
+
+/** The saved picks resolved to cards, in saved order. Picks that are no longer
+ *  live/visible are simply absent — the caller compares lengths to flag them. */
+export function useResolvedFeaturedProducts(ids: string[]) {
+  const brand = useActiveBrand();
+  return useQuery<FeaturedProduct[]>({
+    queryKey: featuredResolveKey(brand, ids),
+    enabled: ids.length > 0,
+    staleTime: 30_000,
+    queryFn: async () => {
+      const res = await api.get<FeaturedProductsPage>(
+        `/storefront-studio/featured-products?ids=${ids.join(",")}&page_size=${FEATURED_PRODUCTS_MAX}`,
+      );
+      return res.data;
+    },
   });
 }
 

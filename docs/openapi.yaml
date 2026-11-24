@@ -11872,6 +11872,25 @@ paths:
         x-is-write: true,
         responses: { "200": { description: Published } },
       }
+  /storefront-studio/featured-products:
+    get:
+      {
+        summary: Search live products for the home carousel picker (or resolve saved picks),
+        description: "Home → Signature 'Select featured products'. Returns only styled products that are live AND visible on the storefront (the same rule the website uses). With `ids` (comma-separated UUIDs, max 8) it resolves the saved picks in the order given, silently omitting any that are no longer live. Otherwise `q` searches name / code / colour, newest published first, paged. Picks are saved as `slots.signature.product_ids` on the home page draft (max 8, unique) — not through this endpoint.",
+        tags: [storefront_studio],
+        parameters:
+          [
+            { $ref: "#/components/parameters/BrandContext" },
+            { name: q, in: query, schema: { type: string, maxLength: 120 } },
+            { name: ids, in: query, description: "Comma-separated styled_id UUIDs; returned in this order.", schema: { type: string } },
+            { name: page, in: query, schema: { type: integer, minimum: 1, default: 1 } },
+            { name: page_size, in: query, schema: { type: integer, minimum: 1, maximum: 48, default: 24 } },
+          ],
+        x-required-permission: "storefront_studio.view",
+        x-entity-scope: brand,
+        x-is-write: false,
+        responses: { "200": { description: "{ data: FeaturedProduct[], meta: { page, page_size, total, has_more } }" } },
+      }
   /storefront-studio/pages:
     get:
       {

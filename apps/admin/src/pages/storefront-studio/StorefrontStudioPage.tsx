@@ -68,6 +68,7 @@ import { describeError } from "@/lib/error-report";
 import { formatDateTime } from "@/lib/format";
 import { ContentTab, type ContentJump } from "./ContentTab";
 import { VideoField } from "./VideoField";
+import { FeaturedProductsField } from "./FeaturedProductsField";
 import {
   STOREFRONT_PAGE_CATALOG,
   CATALOG_BY_KEY,
@@ -2782,16 +2783,30 @@ function SlotValue({
   // tagline, verified badge) shown under the rotating showcase — offered even
   // on pages saved before the field existed.
   const offerGalleryProfile = /gallery/i.test(fieldKey) && !("profile" in obj);
+  // The home "Signature" carousel gets a "Select featured products" button under
+  // its eyebrow/heading — offered even on pages saved before the field existed.
+  // The ids live in `product_ids`; the picker owns that key, so it is hidden
+  // from the generic field list (it would otherwise render as a raw text list).
+  const isSignature =
+    fieldKey === "signature" && ("heading" in obj || "eyebrow" in obj);
   return (
     <Section title={label}>
-      {orderedSlotEntries(obj).map(([k, v]) => (
-        <SlotValue
-          key={k}
-          fieldKey={k}
-          value={v}
-          onChange={(nv) => onChange({ ...obj, [k]: nv })}
+      {orderedSlotEntries(obj)
+        .filter(([k]) => !(isSignature && k === "product_ids"))
+        .map(([k, v]) => (
+          <SlotValue
+            key={k}
+            fieldKey={k}
+            value={v}
+            onChange={(nv) => onChange({ ...obj, [k]: nv })}
+          />
+        ))}
+      {isSignature ? (
+        <FeaturedProductsField
+          value={obj.product_ids}
+          onChange={(ids) => onChange({ ...obj, product_ids: ids })}
         />
-      ))}
+      ) : null}
       {offerHeroImage ? (
         <ImageField
           label="Background Image (desktop room behind the video)"

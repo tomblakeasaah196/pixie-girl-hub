@@ -8,6 +8,7 @@
 
 const service = require("./storefront.service");
 const aiSearchService = require("./ai-search.service");
+const { parseIdList } = require("./id-list");
 
 const { VALID_BRANDS } = require("../../config/brands");
 function brandHint(req) {
@@ -32,6 +33,9 @@ async function listProducts(req, res) {
         bundle_code: req.query.bundle,
         shade_slug: req.query.shade,
         q: req.query.q,
+        // ?ids=a,b,c — a hand-picked set, returned in the order given (the
+        // home carousel's Studio-curated "featured products").
+        ids: parseIdList(req.query.ids),
       },
       page: parseInt(req.query.page || "1", 10),
       page_size: Math.min(parseInt(req.query.page_size || "24", 10), 60),

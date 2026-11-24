@@ -114,6 +114,36 @@ export interface HeadContent {
   body?: string;
   linkLabel?: string;
   linkHref?: string;
+  /**
+   * Signature carousel only — the Studio "Select featured products" picks:
+   * styled-product ids, in display order. Absent/empty → the carousel shows
+   * the newest published products. Resolved server-side (see ssrHome).
+   */
+  product_ids?: string[];
+}
+
+/** Hard cap on hand-picked carousel products — mirrors the Studio picker and
+ *  the API's page-draft validator. */
+export const FEATURED_PRODUCTS_MAX = 8;
+
+/**
+ * The Studio-curated "featured products" for the home Signature carousel: the
+ * saved `signature.product_ids`, de-duplicated, order preserved, capped. Only
+ * strings survive, so a malformed slot degrades to "no curation" (the newest
+ * products) instead of breaking the home page.
+ */
+export function featuredProductIds(slots: unknown): string[] {
+  const sig = (slots as { signature?: { product_ids?: unknown } } | null | undefined)
+    ?.signature;
+  const raw = sig && Array.isArray(sig.product_ids) ? sig.product_ids : [];
+  const out: string[] = [];
+  for (const v of raw) {
+    if (typeof v !== "string") continue;
+    const id = v.trim();
+    if (id && !out.includes(id)) out.push(id);
+    if (out.length >= FEATURED_PRODUCTS_MAX) break;
+  }
+  return out;
 }
 export interface EditorialContent {
   eyebrow: string;

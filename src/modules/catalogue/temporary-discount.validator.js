@@ -104,6 +104,14 @@ const extendSchema = z
   })
   .strict();
 
+// The owner's (edited) announcement email.
+const announceSendSchema = z
+  .object({
+    subject: z.string().trim().min(3).max(150),
+    body: z.string().trim().min(20).max(4000),
+  })
+  .strict();
+
 const mw = (s) => (req, _res, next) => {
   req.body = s.parse(req.body ?? {});
   next();
@@ -114,6 +122,7 @@ module.exports = {
   validateApply: mw(applySchema),
   validateUndo: mw(undoSchema),
   validateExtend: mw(extendSchema),
+  validateAnnounceSend: mw(announceSendSchema),
   // exported for tests
   previewSchema,
   applySchema,

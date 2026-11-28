@@ -38,6 +38,11 @@ function bundleComponentPriceSql(brand) {
 // keep it in one place rather than re-deriving pricing per query. Used as a
 // LATERAL correlated on the outer `s` (a styled_products row aliased `s`).
 function fromPriceLateral(brand) {
+  // Pre-sale twins of the from-price (equal to it when no sale is live): the
+  // card's was-price during a temporary discount. Premium ladders are never
+  // discounted, so only the override and the anchor are read pre-sale.
+  const pre = (section, pk, col) =>
+    presaleExpr(brand, section, pk, col, `${pk.split(".")[0]}.${col}`);
   return `LEFT JOIN LATERAL (
     SELECT min(COALESCE(v.price_override_ngn,
                  s.retail_price_ngn + c.premium_ngn + stt.premium_ngn
@@ -48,7 +53,17 @@ function fromPriceLateral(brand) {
                            s.retail_price_usd + COALESCE(c.premium_usd, 0)
                              + COALESCE(stt.premium_usd, 0)
                              + COALESCE(ls.premium_usd, 0))
-               END) AS from_price_usd
+               END) AS from_price_usd,
+           min(COALESCE(${pre("styled_variants", "v.styled_variant_id", "price_override_ngn")},
+                 ${pre("styled", "s.styled_id", "retail_price_ngn")} + c.premium_ngn + stt.premium_ngn
+                   + COALESCE(ls.premium_ngn, 0))) AS presale_from_price_ngn,
+           min(CASE WHEN s.retail_price_usd IS NULL AND v.price_override_usd IS NULL
+                    THEN NULL
+                    ELSE COALESCE(${pre("styled_variants", "v.styled_variant_id", "price_override_usd")},
+                           ${pre("styled", "s.styled_id", "retail_price_usd")} + COALESCE(c.premium_usd, 0)
+                             + COALESCE(stt.premium_usd, 0)
+                             + COALESCE(ls.premium_usd, 0))
+               END) AS presale_from_price_usd
       FROM ${t(brand, "styled_product_variants")} v
       JOIN ${t(brand, "styled_product_colours")} c ON c.colour_id = v.colour_id
       JOIN ${t(brand, "styled_size_tiers")} stt ON stt.size_code = v.size_code
@@ -184,6 +199,8 @@ async function listProducts({ brand, filters = {}, page = 1, page_size = 24 }) {
             s.retail_price_ngn, s.retail_price_usd, s.compare_at_price_ngn,
             s.published_at,
             COALESCE(fp.from_price_ngn, s.retail_price_ngn) AS effective_price_ngn,
+            COALESCE(fp.presale_from_price_ngn, ${presaleExpr(brand, "styled", "s.styled_id", "retail_price_ngn", "s.retail_price_ngn")}) AS was_price_ngn,
+            COALESCE(fp.presale_from_price_usd, ${presaleExpr(brand, "styled", "s.styled_id", "retail_price_usd", "s.retail_price_usd")}) AS was_price_usd,
             COALESCE(fp.from_price_usd, s.retail_price_usd) AS effective_price_usd,
             b.preorder_enabled, b.preorder_excluded,
             b.expected_ready_date, b.production_lead_days,
@@ -241,6 +258,8 @@ async function getProductCardsBySlugs({ brand, slugs }) {
             s.retail_price_ngn, s.retail_price_usd, s.compare_at_price_ngn,
             s.published_at,
             COALESCE(fp.from_price_ngn, s.retail_price_ngn) AS effective_price_ngn,
+            COALESCE(fp.presale_from_price_ngn, ${presaleExpr(brand, "styled", "s.styled_id", "retail_price_ngn", "s.retail_price_ngn")}) AS was_price_ngn,
+            COALESCE(fp.presale_from_price_usd, ${presaleExpr(brand, "styled", "s.styled_id", "retail_price_usd", "s.retail_price_usd")}) AS was_price_usd,
             COALESCE(fp.from_price_usd, s.retail_price_usd) AS effective_price_usd,
             (SELECT img.cdn_url FROM ${t(brand, "product_images")} img
               WHERE img.styled_id = s.styled_id
@@ -328,6 +347,8 @@ async function getCollectionBySlug({ brand, slug }) {
             s.styled_id, s.name, s.slug, s.short_description,
             s.retail_price_ngn, s.retail_price_usd,
             COALESCE(fp.from_price_ngn, s.retail_price_ngn) AS effective_price_ngn,
+            COALESCE(fp.presale_from_price_ngn, ${presaleExpr(brand, "styled", "s.styled_id", "retail_price_ngn", "s.retail_price_ngn")}) AS was_price_ngn,
+            COALESCE(fp.presale_from_price_usd, ${presaleExpr(brand, "styled", "s.styled_id", "retail_price_usd", "s.retail_price_usd")}) AS was_price_usd,
             COALESCE(fp.from_price_usd, s.retail_price_usd) AS effective_price_usd,
             (SELECT img.cdn_url FROM ${t(brand, "product_images")} img
               WHERE img.styled_id = s.styled_id
@@ -442,6 +463,8 @@ async function getShadeBySlug({ brand, slug }) {
     `SELECT s.styled_id, s.name, s.slug, s.short_description,
             s.retail_price_ngn, s.retail_price_usd,
             COALESCE(fp.from_price_ngn, s.retail_price_ngn) AS effective_price_ngn,
+            COALESCE(fp.presale_from_price_ngn, ${presaleExpr(brand, "styled", "s.styled_id", "retail_price_ngn", "s.retail_price_ngn")}) AS was_price_ngn,
+            COALESCE(fp.presale_from_price_usd, ${presaleExpr(brand, "styled", "s.styled_id", "retail_price_usd", "s.retail_price_usd")}) AS was_price_usd,
             COALESCE(fp.from_price_usd, s.retail_price_usd) AS effective_price_usd,
             (SELECT img.cdn_url FROM ${t(brand, "product_images")} img
               WHERE img.styled_id = s.styled_id
@@ -822,6 +845,8 @@ async function listRelatedProducts({
             s.styled_id, s.name, s.slug, s.short_description,
             s.retail_price_ngn, s.retail_price_usd,
             COALESCE(fp.from_price_ngn, s.retail_price_ngn) AS effective_price_ngn,
+            COALESCE(fp.presale_from_price_ngn, ${presaleExpr(brand, "styled", "s.styled_id", "retail_price_ngn", "s.retail_price_ngn")}) AS was_price_ngn,
+            COALESCE(fp.presale_from_price_usd, ${presaleExpr(brand, "styled", "s.styled_id", "retail_price_usd", "s.retail_price_usd")}) AS was_price_usd,
             COALESCE(fp.from_price_usd, s.retail_price_usd) AS effective_price_usd,
             (SELECT img.cdn_url FROM ${t(brand, "product_images")} img
               WHERE img.styled_id = s.styled_id
@@ -849,6 +874,8 @@ async function listRelatedProducts({
       `SELECT s.styled_id, s.name, s.slug, s.short_description,
               s.retail_price_ngn, s.retail_price_usd,
               COALESCE(fp.from_price_ngn, s.retail_price_ngn) AS effective_price_ngn,
+            COALESCE(fp.presale_from_price_ngn, ${presaleExpr(brand, "styled", "s.styled_id", "retail_price_ngn", "s.retail_price_ngn")}) AS was_price_ngn,
+            COALESCE(fp.presale_from_price_usd, ${presaleExpr(brand, "styled", "s.styled_id", "retail_price_usd", "s.retail_price_usd")}) AS was_price_usd,
               COALESCE(fp.from_price_usd, s.retail_price_usd) AS effective_price_usd,
               (SELECT img.cdn_url FROM ${t(brand, "product_images")} img
                 WHERE img.styled_id = s.styled_id

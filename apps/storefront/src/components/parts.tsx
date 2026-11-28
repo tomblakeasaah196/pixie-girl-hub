@@ -1,7 +1,14 @@
 import { Link } from "@tanstack/react-router";
 import type { ReactNode } from "react";
-import { priceFor, type Currency, type ProductCard } from "@/lib/storefront";
+import {
+  priceFor,
+  saleBadgeFor,
+  wasPriceFor,
+  type Currency,
+  type ProductCard,
+} from "@/lib/storefront";
 import { AvailabilityPill } from "@/components/availability";
+import { useLiveSale } from "@/hooks/use-live-sale";
 
 /** Product card - links to the detail page, shows the display-currency price. */
 export function ProductCardLink({
@@ -11,6 +18,11 @@ export function ProductCardLink({
   p: ProductCard;
   currency: Currency;
 }) {
+  // Live sale (Temporary discount): the old price struck through + a corner
+  // badge. Both render nothing when the item isn't on sale.
+  const sale = useLiveSale();
+  const was = wasPriceFor(p, currency);
+  const badge = saleBadgeFor(sale, p, currency);
   return (
     <Link
       to="/product/$slug"
@@ -20,6 +32,11 @@ export function ProductCardLink({
       <div className="relative aspect-[3/4] overflow-hidden rounded-md bg-secondary">
         {/* Pre-order / sold-out corner pill (000086); renders nothing in-stock. */}
         <AvailabilityPill availability={p.availability} />
+        {badge ? (
+          <span className="pointer-events-none absolute right-3 top-3 z-10 rounded-full bg-rose/90 px-2.5 py-1 font-mono text-[0.6rem] font-medium text-ink">
+            {badge}
+          </span>
+        ) : null}
         {p.cover_image_url ? (
           // eslint-disable-next-line @next/next/no-img-element
           <img
@@ -37,7 +54,16 @@ export function ProductCardLink({
       <div className="mt-3">
         <h3 className="text-body font-display">{p.name}</h3>
         <p className="mt-1 font-mono text-body-sm text-muted-foreground">
-          {priceFor(p, currency)}
+          {was ? (
+            <>
+              <span className="sr-only">Sale price </span>
+              <span className="text-foreground">{priceFor(p, currency)}</span>{" "}
+              <span className="sr-only">, was </span>
+              <s className="opacity-60">{was}</s>
+            </>
+          ) : (
+            priceFor(p, currency)
+          )}
         </p>
       </div>
     </Link>

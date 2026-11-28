@@ -417,6 +417,23 @@ test("createOrder during a live sale records the pre-sale price, the savings and
   );
   await db.query(`UPDATE pixiegirl.product_variants SET price_storefront_ngn = 7000 WHERE variant_id = $1`, [IDS.v100]);
 
+  // The website bag shows the saving (display only) — and the public sale feed is live.
+  const cartService = require("../../src/modules/storefront/cart.service");
+  const storefront = require("../../src/modules/storefront/storefront.service");
+  const cart = await cartService.getOrCreateCart({ business: PXG, session_token: "guest-sale" });
+  await cartService.addStorefrontItem({
+    business: PXG, cart_id: cart.cart_id, item: { variant_id: IDS.v100, quantity: 2 },
+  });
+  const q = await storefront.quoteCart({ brand: PXG, cart_id: cart.cart_id, display_currency: "NGN" });
+  assert.equal(q.lines[0].unit_price_ngn, "7000.00");
+  assert.equal(q.lines[0].was_unit_price_ngn, "8000.00");
+  assert.equal(q.sale_savings_ngn, "2000.00");
+  const live = await storefront.getLiveSale({ brand: PXG });
+  assert.equal(live.active, true);
+  assert.equal(live.discount_type, "amount");
+  assert.equal(live.value, 1000);
+  assert.equal(live.bundles, null);
+
   const order = await salesService.createOrder({
     brand: PXG, user: { user_id: null }, request_id: "t-sale-record",
     input: {
@@ -446,4 +463,6 @@ test("createOrder during a live sale records the pre-sale price, the savings and
   assert.equal(after.lines[0].presale_unit_price_ngn, null);
   assert.equal(after.sale_savings_ngn, "0.00");
   assert.equal(after.temporary_discount_id, null);
+  // And the website's sale feed has gone quiet.
+  assert.deepEqual(await storefront.getLiveSale({ brand: PXG }), { active: false });
 });

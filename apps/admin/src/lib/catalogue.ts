@@ -2108,6 +2108,52 @@ export function useUndoTemporaryDiscount() {
   });
 }
 
+/** The sale's customer announcement: who it would reach + whether it went. */
+export interface SaleAnnouncementStatus {
+  /** Customers with an email address who haven't unsubscribed. */
+  recipients: number | null;
+  status: "sending" | "sent" | "failed" | null;
+  sent_to: number | null;
+  announced_at: string | null;
+}
+
+export function useSaleAnnouncement(discountId: string | null) {
+  const brand = useBrand();
+  return useQuery<SaleAnnouncementStatus>({
+    queryKey: ["catalogue", "temporary-discount", brand, "announcement", discountId],
+    queryFn: () =>
+      api.get<SaleAnnouncementStatus>(
+        `/catalogue/temporary-discount/${discountId}/announcement`,
+      ),
+    enabled: !!discountId,
+  });
+}
+
+/** Praxis drafts the announcement (Gemini → DeepSeek → a written template). */
+export function useDraftSaleAnnouncement() {
+  return useMutation({
+    mutationFn: (discountId: string) =>
+      api.post<{ subject: string; body: string; provider: string; note?: string }>(
+        `/catalogue/temporary-discount/${discountId}/announcement/draft`,
+      ),
+  });
+}
+
+/** Send the (edited) announcement to every customer with an email, once. */
+export function useSendSaleAnnouncement() {
+  const qc = useQueryClient();
+  const brand = useBrand();
+  return useMutation({
+    mutationFn: (input: { discountId: string; subject: string; body: string }) =>
+      api.post<{ campaign_id: string; recipients: number; status: string }>(
+        `/catalogue/temporary-discount/${input.discountId}/announcement/send`,
+        { subject: input.subject, body: input.body },
+      ),
+    onSuccess: () =>
+      qc.invalidateQueries({ queryKey: ["catalogue", "temporary-discount", brand] }),
+  });
+}
+
 /** Move the end of the open sale — extend it or bring it forward. */
 export function useExtendTemporaryDiscount() {
   const qc = useQueryClient();

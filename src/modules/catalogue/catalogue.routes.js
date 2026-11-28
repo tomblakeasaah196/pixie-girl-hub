@@ -20,6 +20,9 @@ const usdReprice = require("./usd-reprice.controller");
 const usdRepriceV = require("./usd-reprice.validator");
 const tempDiscount = require("./temporary-discount.controller");
 const tempDiscountV = require("./temporary-discount.validator");
+// Owner alerts for a sale starting / ending (in-process events — required in
+// the web process here and in the worker, registers once).
+require("./temporary-discount.alerts");
 const shades = require("./shades.controller");
 const shadesV = require("./shades.validator");
 const care = require("./care-accessories.controller");
@@ -286,6 +289,37 @@ router.post(
   can("edit"),
   tempDiscountV.validateExtend,
   tempDiscount.extend,
+);
+// The live sale in one line for the Hub-wide staff banner — any signed-in
+// staff member (no module permission), so everyone quotes the sale price.
+router.get("/temporary-discount/live", tempDiscount.live);
+// Customer announcement email: an AI draft the owner reviews/edits, then
+// sends once to every customer with an email (consent rules applied).
+// Sending to the whole customer list is a marketing send, so it also needs
+// Marketing (email_campaigns) approve — the same gate as any campaign send.
+const uuidParam = (req, res, next) =>
+  /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(req.params.id)
+    ? next()
+    : res.status(404).json({ error: { code: "NOT_FOUND", message: "Sale not found" } });
+router.get(
+  "/temporary-discount/:id/announcement",
+  uuidParam,
+  can("edit"),
+  tempDiscount.announcementStatus,
+);
+router.post(
+  "/temporary-discount/:id/announcement/draft",
+  uuidParam,
+  can("edit"),
+  tempDiscount.announcementDraft,
+);
+router.post(
+  "/temporary-discount/:id/announcement/send",
+  uuidParam,
+  can("edit"),
+  requirePermission("email_campaigns", "approve"),
+  tempDiscountV.validateAnnounceSend,
+  tempDiscount.announcementSend,
 );
 // Import / export engine (PR-B): multi-sheet .xlsx (styled + colours +
 // reference). Literal segments before :id so they're never shadowed.

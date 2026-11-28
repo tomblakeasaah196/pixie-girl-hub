@@ -32,6 +32,9 @@ export interface SignatureItem {
   category?: string;
   priceUsd?: number | null;
   priceNgn?: number | null;
+  /** Pre-sale price during a Temporary discount (equal to the price otherwise). */
+  wasUsd?: number | null;
+  wasNgn?: number | null;
   image?: string | null;
   /** In-stock / pre-order / sold-out state from the catalogue (000086). */
   availability?: Availability | null;
@@ -323,6 +326,10 @@ export function mapProducts(cards: ProductCard[]): SignatureItem[] {
     name: p.name,
     priceUsd: num(p.effective_price_usd),
     priceNgn: num(p.effective_price_ngn),
+    // Live sale (Temporary discount): the pre-sale price, equal to the price
+    // when nothing is on sale.
+    wasUsd: num(p.was_price_usd ?? p.effective_price_usd),
+    wasNgn: num(p.was_price_ngn ?? p.effective_price_ngn),
     image: p.cover_image_url ?? null,
     availability: p.availability ?? null,
   }));

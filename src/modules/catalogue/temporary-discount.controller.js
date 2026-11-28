@@ -6,6 +6,7 @@
 "use strict";
 
 const service = require("./temporary-discount.service");
+const announce = require("./temporary-discount.announce");
 
 const base = (req) => ({
   brand: req.brand,
@@ -63,4 +64,41 @@ async function extend(req, res) {
   });
 }
 
-module.exports = { status, preview, apply, undo, extend };
+// The live sale in one line for the Hub staff banner (any signed-in staff).
+async function live(req, res) {
+  res.json({ data: await service.liveSummary({ brand: req.brand }) });
+}
+
+// Customer announcement email (draft → review/edit → send once).
+async function announcementStatus(req, res) {
+  res.json({ data: await announce.audience({ brand: req.brand, discount_id: req.params.id }) });
+}
+
+async function announcementDraft(req, res) {
+  res.json({
+    data: await announce.draft({ brand: req.brand, user: req.user, discount_id: req.params.id }),
+  });
+}
+
+async function announcementSend(req, res) {
+  res.json({
+    data: await announce.send({
+      ...base(req),
+      discount_id: req.params.id,
+      subject: req.body.subject,
+      body: req.body.body,
+    }),
+  });
+}
+
+module.exports = {
+  status,
+  preview,
+  apply,
+  undo,
+  extend,
+  live,
+  announcementStatus,
+  announcementDraft,
+  announcementSend,
+};

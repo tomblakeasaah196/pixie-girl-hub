@@ -36,6 +36,8 @@ router.get("/care", controller.listCareProducts);
 router.get("/care/:slug", controller.getCareProduct);
 // Published Studio config for the SSR shell (theme/nav/pages/popups).
 router.get("/site", controller.getSite);
+// The live site-wide sale (Temporary discount): banner + countdown + badges.
+router.get("/sale", controller.getSale);
 // Content posts: list (journal/policies index) + single post.
 router.get("/content/:type", controller.listContent);
 router.get("/content/:type/:slug", controller.getContent);

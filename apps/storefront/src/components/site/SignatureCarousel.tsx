@@ -55,7 +55,15 @@ export function SignatureCarousel({
               <div className="absolute bottom-0 inset-x-0 p-6">
                 {p.category ? <p className="text-[0.6rem] tracking-[0.4em] uppercase text-taupe">{p.category}</p> : null}
                 <h3 className="font-display text-2xl mt-2 text-cream">{p.name}</h3>
-                <Price usd={Number(p.priceUsd) || 0} ngnOverride={Number(p.priceNgn) || 0} className="text-xs text-taupe mt-1 block" />
+                <span className="mt-1 flex items-baseline gap-2">
+                  <Price usd={Number(p.priceUsd) || 0} ngnOverride={Number(p.priceNgn) || 0} className="text-xs text-taupe" />
+                  {/* Live sale: the pre-sale price struck through. */}
+                  {Number(p.wasNgn) > Number(p.priceNgn) ? (
+                    <s className="text-[0.65rem] text-taupe/60">
+                      <Price usd={Number(p.wasUsd) || 0} ngnOverride={Number(p.wasNgn) || 0} />
+                    </s>
+                  ) : null}
+                </span>
               </div>
             </Link>
           ))}

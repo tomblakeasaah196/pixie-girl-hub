@@ -137,6 +137,11 @@ async function careEnabled(req, res) {
   });
 }
 
+// The live site-wide sale for the banner, countdown and card badges.
+async function getSale(req, res) {
+  res.json({ data: await service.getLiveSale({ brand: brandHint(req) }) });
+}
+
 // Published Studio config for the SSR shell (theme tokens, nav, pages, popups).
 // Optional ?path narrows to one page. The website hydrates the shell from this.
 async function getSite(req, res) {
@@ -235,6 +240,7 @@ module.exports = {
   listCareProducts,
   getCareProduct,
   careEnabled,
+  getSale,
   getSite,
   listContent,
   getContent,

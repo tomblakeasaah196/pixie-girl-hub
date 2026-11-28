@@ -11,6 +11,28 @@ patches; only the in-order `.sql` files.
 
 ---
 
+## 2026-11-28 — Temporary discount: customer announcement + 24h nudge
+
+**Source:** Owner — after a sale is set up, review a short, warm AI-drafted
+email in a popup, edit it, and decide whether to send it to every customer
+with an email; plus owner alerts (start / 24h before end / end with results).
+
+**Files:** `template/000104_business_temporary_discount_announce.sql.template`
+(new, per-brand, re-runnable), `000400_temporary_discount_announcement.sql`
+(new, both schemas + shared).
+
+- `catalogue_temporary_discounts`: `announcement_campaign_id`,
+  `announcement_status` (`sending`/`sent`/`failed`, CHECKed),
+  `announcement_recipients`, `announced_at`, `announced_by`, and
+  `ending_soon_notified_for` (the end date the 24-hour nudge was sent for —
+  extending a sale re-arms it). Partial index on sending announcements.
+- `shared.ai_feature_flags`: `sale_announcement_ai` (Gemini default, metered,
+  switchable per brand from AI Control).
+
+See `docs/TEMPORARY_DISCOUNT.md`.
+
+---
+
 ## 2026-11-28 — Temporary discount v2: a real ₦ + $ sale
 
 **Source:** Owner — *"I reduce 20000 off every item and it reduces the price in

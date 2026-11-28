@@ -562,6 +562,28 @@ const VARIANT_COLS = [
   "display_order",
 ];
 
+/**
+ * Select-list fragment: a styled variant's effective ₦ and $ price as it was
+ * BEFORE the live sale (aliases v / c / st / ls / sp, as listVariants uses).
+ * Premium ladders are never discounted, so only the override and the anchor
+ * are read pre-sale.
+ */
+function presaleEffectiveSql(brand) {
+  const pre = (section, pk, col) => presaleExpr(brand, section, pk, col, `${pk.split(".")[0]}.${col}`);
+  return `COALESCE(${pre("styled_variants", "v.styled_variant_id", "price_override_ngn")},
+              ${pre("styled", "sp.styled_id", "retail_price_ngn")} + c.premium_ngn + st.premium_ngn
+                + COALESCE(ls.premium_ngn, 0)) AS presale_effective_price_ngn,
+            CASE WHEN sp.retail_price_usd IS NULL AND v.price_override_usd IS NULL
+                 THEN NULL
+                 ELSE COALESCE(${pre("styled_variants", "v.styled_variant_id", "price_override_usd")},
+                        ${pre("styled", "sp.styled_id", "retail_price_usd")} + COALESCE(c.premium_usd, 0)
+                          + COALESCE(st.premium_usd, 0)
+                          + COALESCE(ls.premium_usd, 0))
+            END AS presale_effective_price_usd,
+            ${pre("styled", "sp.styled_id", "retail_price_ngn")} AS presale_anchor_price_ngn,
+            ${pre("styled", "sp.styled_id", "retail_price_usd")} AS presale_anchor_price_usd`;
+}
+
 /** Variants with the computed effective price (anchor + colour/size/lace
  *  premiums) and the live stock behind each variant's OWN base (falling back
  *  to the styled product's seed base) as base_available. */
@@ -594,7 +616,11 @@ async function listVariants({ client, brand, styled_id }) {
                         sp.retail_price_usd + COALESCE(c.premium_usd, 0)
                           + COALESCE(st.premium_usd, 0)
                           + COALESCE(ls.premium_usd, 0))
-            END AS effective_price_usd
+            END AS effective_price_usd,
+            -- The same prices as they were BEFORE a live sale (temporary
+            -- discount) — equal to the above when no sale is running. The
+            -- website shows the difference as the was-price / "You save".
+            ${presaleEffectiveSql(brand)}
        FROM ${t(brand, "styled_product_variants")} v
        JOIN ${t(brand, "styled_product_colours")} c ON c.colour_id = v.colour_id
        JOIN ${t(brand, "styled_size_tiers")} st ON st.size_code = v.size_code

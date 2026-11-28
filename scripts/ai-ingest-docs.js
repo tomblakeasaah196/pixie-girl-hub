@@ -28,6 +28,7 @@ const {
   closeDatabase,
 } = require("../src/config/database");
 const { syncSlice } = require("./lib/incremental-chunks");
+const { chunkMarkdown } = require("./lib/markdown-chunks");
 
 const DOCS_DIR = path.join(__dirname, "..", "docs");
 
@@ -82,55 +83,6 @@ const MANIFEST = [
 // A hand-written orientation chunk so the model always has the big picture even
 // before similarity search picks specific sections.
 const SYSTEM_OVERVIEW = `Pixie Girl Hub is a single multi-entity ERP/CRM/e-commerce platform serving two Nigerian beauty businesses from one system: Pixie Girl Global (business key "pixiegirl") and Faitlynhair (business key "faitlynhair"). Data is isolated per business via separate PostgreSQL schemas; every request carries a brand context. Praxis is the in-app AI operations assistant: it reads business data freely (via a curated query catalogue), proposes any data-changing action as a confirm-first pending action, and only ever acts within the requesting user's permissions. Core modules: Sales (orders, quotations, POS/quick-sale), Catalogue (products, variants, styled products, pricing), Stock (inventory levels, movements, transfers, alerts), CRM (contacts, deals/pipeline, 360 timeline), Invoicing (invoices, receipts, credit notes, AR ageing), Retention (loyalty, rewards, earn rules, referrals, coupons, bundles), Purchasing (suppliers, purchase orders for China imports, GRNs, supplier invoices), Logistics (deliveries — dispatch vs pickup — couriers, proof of delivery), Production/Stylist Studio (service jobs, QC, wig accountability, chemical reconciliation), HR & Payroll (staff, attendance, leave, queries, performance, payroll, commissions), Cash Requests (staff cash/advance requests with finance→CEO approval and disbursement), plus Accounting, Expenses, Pricing, Intercompany, Retail Partners, Storefront Studio, Sales Campaigns and AI Control.`;
-
-const CHUNK_TARGET = 1400; // aim ~1.4k chars/chunk (well under model limits)
-
-/**
- * Split markdown into titled chunks: break on headings, then split any long
- * section on blank lines so no chunk is enormous.
- */
-function chunkMarkdown(fileLabel, text) {
-  const lines = text.replace(/\r\n/g, "\n").split("\n");
-  const sections = [];
-  let heading = fileLabel;
-  let buf = [];
-  const flush = () => {
-    const body = buf.join("\n").trim();
-    if (body) sections.push({ heading, body });
-    buf = [];
-  };
-  for (const line of lines) {
-    const h = /^(#{1,4})\s+(.+)$/.exec(line);
-    if (h) {
-      flush();
-      heading = `${fileLabel} › ${h[2].trim()}`;
-      continue;
-    }
-    buf.push(line);
-  }
-  flush();
-
-  // Sub-split long sections on paragraph boundaries.
-  const chunks = [];
-  for (const s of sections) {
-    if (s.body.length <= CHUNK_TARGET) {
-      chunks.push(s);
-      continue;
-    }
-    const paras = s.body.split(/\n\s*\n/);
-    let acc = "";
-    for (const p of paras) {
-      if ((acc + "\n\n" + p).length > CHUNK_TARGET && acc) {
-        chunks.push({ heading: s.heading, body: acc.trim() });
-        acc = p;
-      } else {
-        acc = acc ? `${acc}\n\n${p}` : p;
-      }
-    }
-    if (acc.trim()) chunks.push({ heading: s.heading, body: acc.trim() });
-  }
-  return chunks.filter((c) => c.body.length >= 40); // drop trivial fragments
-}
 
 async function main() {
   await initDatabase();

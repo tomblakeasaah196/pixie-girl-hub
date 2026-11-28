@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { CheckCircle2, Mail, RefreshCw, Send, Sparkles } from "lucide-react";
 import { Button } from "@/components/ui/primitives";
 import { useAuthStore } from "@/stores/auth";
@@ -38,19 +38,43 @@ export function SaleAnnouncementPanel({
   const [subject, setSubject] = useState("");
   const [body, setBody] = useState("");
   const [confirming, setConfirming] = useState(false);
+  // The draft's progress lives in local state, fed by the mutation's promise —
+  // not by draft.isPending / mutate({ onSuccess }). A mutation observer that
+  // unsubscribes (React StrictMode's mount → unmount → mount in dev) is
+  // detached from the request it started and never hears it finish, which
+  // left the panel on "Praxis is writing…" forever. The promise always settles.
+  const [drafting, setDrafting] = useState(false);
+  const [draftFailed, setDraftFailed] = useState(false);
+  const [provider, setProvider] = useState<string | null>(null);
   const started = useRef(false);
+  const requestNo = useRef(0);
+  const { mutateAsync: requestDraft } = draft;
+
+  const runDraft = useCallback(async () => {
+    const mine = ++requestNo.current;
+    setDrafting(true);
+    setDraftFailed(false);
+    try {
+      const d = await requestDraft(discountId);
+      if (mine !== requestNo.current) return; // a newer Rewrite superseded it
+      setSubject(d.subject);
+      setBody(d.body);
+      setProvider(d.provider);
+      setConfirming(false);
+    } catch {
+      if (mine === requestNo.current) setDraftFailed(true);
+    } finally {
+      if (mine === requestNo.current) setDrafting(false);
+    }
+  }, [discountId, requestDraft]);
 
   // Draft as soon as the panel opens — the owner should find a message ready.
+  // Once per panel (the ref survives StrictMode's simulated remount).
   useEffect(() => {
     if (started.current) return;
     started.current = true;
-    draft.mutate(discountId, {
-      onSuccess: (d) => {
-        setSubject(d.subject);
-        setBody(d.body);
-      },
-    });
-  }, [discountId, draft]);
+    void runDraft();
+  }, [runDraft]);
 
   const already = status.data?.status === "sending" || status.data?.status === "sent";
   const recipients = status.data?.recipients ?? null;
@@ -92,7 +116,7 @@ export function SaleAnnouncementPanel({
         </div>
       </div>
 
-      {draft.isPending && !body ? (
+      {drafting && !body ? (
         <div className="flex items-center gap-2 py-6 justify-center text-[12.5px] text-text-faint">
           <Sparkles className="w-4 h-4 animate-pulse" />
           Praxis is writing your announcement…
@@ -132,13 +156,13 @@ export function SaleAnnouncementPanel({
             <p className="text-[11px] text-text-faint mt-1">
               {"{{first_name}}"} becomes each customer’s first name. A “Shop the sale”
               button and an unsubscribe link are added under your message.
-              {draft.data ? ` ${PROVIDER[draft.data.provider] ?? ""}.` : ""}
+              {provider && PROVIDER[provider] ? ` ${PROVIDER[provider]}.` : ""}
             </p>
           </div>
         </>
       )}
 
-      {draft.isError && (
+      {draftFailed && (
         <p className="text-[11.5px] text-danger">
           Couldn’t draft the message. Write your own, or try again.
         </p>
@@ -153,17 +177,9 @@ export function SaleAnnouncementPanel({
         <Button
           size="sm"
           variant="ghost"
-          icon={<RefreshCw className={draft.isPending ? "w-3.5 h-3.5 animate-spin" : "w-3.5 h-3.5"} />}
-          disabled={draft.isPending}
-          onClick={() =>
-            draft.mutate(discountId, {
-              onSuccess: (d) => {
-                setSubject(d.subject);
-                setBody(d.body);
-                setConfirming(false);
-              },
-            })
-          }
+          icon={<RefreshCw className={drafting ? "w-3.5 h-3.5 animate-spin" : "w-3.5 h-3.5"} />}
+          disabled={drafting}
+          onClick={() => void runDraft()}
         >
           Rewrite
         </Button>

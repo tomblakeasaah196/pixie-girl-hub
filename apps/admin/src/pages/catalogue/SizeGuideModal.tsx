@@ -3,6 +3,7 @@ import { Play, Ruler } from "lucide-react";
 import { Modal } from "@/components/ui/Modal";
 import { Button } from "@/components/ui/primitives";
 import { NumberField } from "@/components/ui/controls";
+import { AutoUsdField } from "./AutoUsdField";
 import {
   useSizeConfig,
   useSaveSizeConfig,
@@ -152,12 +153,14 @@ export function SizeGuideModal({
                     </div>
                     <div>
                       <label className="micro block mb-1">Premium ($)</label>
-                      <NumberField
+                      <AutoUsdField
+                        ngn={r._premium || 0}
                         value={r._premiumUsd}
                         onChange={(v) => patch(r.size_code, "_premiumUsd", v)}
                         suffix="$+"
                         placeholder="—"
                         className="[&_input]:h-[38px]"
+                        compact
                       />
                     </div>
                   </div>
@@ -231,7 +234,8 @@ export function SizeGuideModal({
                         />
                       </td>
                       <td className="py-2 pr-2 w-[120px]">
-                        <NumberField
+                        <AutoUsdField
+                          ngn={r._premium || 0}
                           value={r._premiumUsd}
                           onChange={(v) =>
                             patch(r.size_code, "_premiumUsd", v)
@@ -239,6 +243,7 @@ export function SizeGuideModal({
                           suffix="$+"
                           placeholder="—"
                           className="[&_input]:h-[36px]"
+                          compact
                         />
                       </td>
                       <td className="py-2 pr-2">

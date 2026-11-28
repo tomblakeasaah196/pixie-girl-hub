@@ -1,0 +1,103 @@
+-- ============================================================
+-- TEMPLATE 000105 — Dollar prices follow the Naira price, automatically
+-- Pixie Girl Hub · Catalogue (every ₦ price that has a $ twin)
+--
+-- Substitute {{BUSINESS}} with the brand schema (pixiegirl / faitlynhair).
+-- Applied to NEW brands by bootstrap and to EXISTING brands by migration
+-- 000401 (which also creates the shared functions this uses and does the
+-- one-off sync). No CREATE TABLE, so repair-business-schema re-runs it on
+-- every pass — every statement is idempotent (ADD COLUMN IF NOT EXISTS,
+-- constraint dropped before it is re-added, DROP TRIGGER IF EXISTS before
+-- CREATE TRIGGER).
+--
+-- WHY (owner, Nov 2026): "once a product is added or a price changes in
+-- Naira it automatically computes and gives the accurate dollar price" —
+-- always (owner decision: $ = ₦ ÷ the approved rate; the $ box is no longer
+-- typed by hand). Before this, a $ price only changed when someone typed it
+-- or the CEO applied a rate, so a corrected ₦ price (₦388 → ₦388,000) kept a
+-- stale or blank dollar price.
+--
+-- The rule lives in shared.fn_usd_follows_ngn() (migration 000401 — read its
+-- header): on INSERT, or whenever either side of a ₦/$ pair is written with a
+-- new value, $ := ₦ ÷ catalogue_config.usd_fx_rate under usd_rounding — the
+-- same maths as Catalogue → Config "Apply USD exchange rate". Care &
+-- Accessories SKUs, a brand with no approved rate, and the two bulk writers
+-- that set $ themselves (temporary discount, rate tool) are left alone.
+--
+-- Pairs (same set as the rate tool, usd-reprice.repo TABLES):
+--   product_variants         storefront / pos / wholesale / partner / compare-at
+--   styled_products          retail / compare-at
+--   styled_product_variants  price override / compare-at
+--   styled_size_tiers, styled_lace_sizes, styled_product_colours   premium
+--   bundle_offers            bundle price
+--   (shared.service_offerings is wired once, in migration 000401)
+-- ============================================================
+
+-- 1. The rounding the approved rate was applied with (the rate tool writes it
+--    alongside usd_fx_rate; 000401 backfills it from the last applied run).
+ALTER TABLE {{BUSINESS}}.catalogue_config
+  ADD COLUMN IF NOT EXISTS usd_rounding TEXT NOT NULL DEFAULT 'exact';
+ALTER TABLE {{BUSINESS}}.catalogue_config
+  DROP CONSTRAINT IF EXISTS catalogue_config_usd_rounding_check;
+ALTER TABLE {{BUSINESS}}.catalogue_config
+  ADD CONSTRAINT catalogue_config_usd_rounding_check
+  CHECK (usd_rounding IN ('exact', 'whole', 'ninety_nine'));
+
+-- 2. One trigger per priced table. Arguments: ₦ column, $ column, …
+DROP TRIGGER IF EXISTS trg_usd_follows_ngn ON {{BUSINESS}}.product_variants;
+CREATE TRIGGER trg_usd_follows_ngn
+  BEFORE INSERT OR UPDATE OF
+    price_storefront_ngn, price_storefront_usd,
+    price_pos_ngn, price_pos_usd,
+    price_wholesale_ngn, price_wholesale_usd,
+    price_partner_ngn, price_partner_usd,
+    compare_at_price_ngn, compare_at_price_usd
+  ON {{BUSINESS}}.product_variants
+  FOR EACH ROW EXECUTE FUNCTION shared.fn_usd_follows_ngn(
+    'price_storefront_ngn', 'price_storefront_usd',
+    'price_pos_ngn', 'price_pos_usd',
+    'price_wholesale_ngn', 'price_wholesale_usd',
+    'price_partner_ngn', 'price_partner_usd',
+    'compare_at_price_ngn', 'compare_at_price_usd');
+
+DROP TRIGGER IF EXISTS trg_usd_follows_ngn ON {{BUSINESS}}.styled_products;
+CREATE TRIGGER trg_usd_follows_ngn
+  BEFORE INSERT OR UPDATE OF
+    retail_price_ngn, retail_price_usd, compare_at_price_ngn, compare_at_price_usd
+  ON {{BUSINESS}}.styled_products
+  FOR EACH ROW EXECUTE FUNCTION shared.fn_usd_follows_ngn(
+    'retail_price_ngn', 'retail_price_usd',
+    'compare_at_price_ngn', 'compare_at_price_usd');
+
+DROP TRIGGER IF EXISTS trg_usd_follows_ngn ON {{BUSINESS}}.styled_product_variants;
+CREATE TRIGGER trg_usd_follows_ngn
+  BEFORE INSERT OR UPDATE OF
+    price_override_ngn, price_override_usd, compare_at_price_ngn, compare_at_price_usd
+  ON {{BUSINESS}}.styled_product_variants
+  FOR EACH ROW EXECUTE FUNCTION shared.fn_usd_follows_ngn(
+    'price_override_ngn', 'price_override_usd',
+    'compare_at_price_ngn', 'compare_at_price_usd');
+
+DROP TRIGGER IF EXISTS trg_usd_follows_ngn ON {{BUSINESS}}.styled_size_tiers;
+CREATE TRIGGER trg_usd_follows_ngn
+  BEFORE INSERT OR UPDATE OF premium_ngn, premium_usd
+  ON {{BUSINESS}}.styled_size_tiers
+  FOR EACH ROW EXECUTE FUNCTION shared.fn_usd_follows_ngn('premium_ngn', 'premium_usd');
+
+DROP TRIGGER IF EXISTS trg_usd_follows_ngn ON {{BUSINESS}}.styled_lace_sizes;
+CREATE TRIGGER trg_usd_follows_ngn
+  BEFORE INSERT OR UPDATE OF premium_ngn, premium_usd
+  ON {{BUSINESS}}.styled_lace_sizes
+  FOR EACH ROW EXECUTE FUNCTION shared.fn_usd_follows_ngn('premium_ngn', 'premium_usd');
+
+DROP TRIGGER IF EXISTS trg_usd_follows_ngn ON {{BUSINESS}}.styled_product_colours;
+CREATE TRIGGER trg_usd_follows_ngn
+  BEFORE INSERT OR UPDATE OF premium_ngn, premium_usd
+  ON {{BUSINESS}}.styled_product_colours
+  FOR EACH ROW EXECUTE FUNCTION shared.fn_usd_follows_ngn('premium_ngn', 'premium_usd');
+
+DROP TRIGGER IF EXISTS trg_usd_follows_ngn ON {{BUSINESS}}.bundle_offers;
+CREATE TRIGGER trg_usd_follows_ngn
+  BEFORE INSERT OR UPDATE OF bundle_price_ngn, bundle_price_usd
+  ON {{BUSINESS}}.bundle_offers
+  FOR EACH ROW EXECUTE FUNCTION shared.fn_usd_follows_ngn('bundle_price_ngn', 'bundle_price_usd');

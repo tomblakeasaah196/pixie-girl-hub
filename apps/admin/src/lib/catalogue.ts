@@ -1807,6 +1807,8 @@ export interface UsdRepriceCounts {
 export interface UsdPricingStatus {
   config: {
     usd_fx_rate: number | null;
+    /** The rounding every automatic $ price uses (set with the rate). */
+    usd_rounding?: UsdRounding;
     usd_fx_rate_applied_at: string | null;
     usd_fx_rate_applied_by: string | null;
   } | null;

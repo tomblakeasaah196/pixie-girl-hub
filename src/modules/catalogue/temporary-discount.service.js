@@ -118,6 +118,7 @@ async function planCatalogue({ client, brand, run, lock = false }) {
  * mark it live. Returns what changed.
  */
 async function startRunTx({ client, brand, run }) {
+  await repo.markExplicitUsd({ client });
   const fx = await repo.configuredFx({ client, brand });
   const planned = await planCatalogue({ client, brand, run, lock: true });
   for (const { def, plan } of planned.sections) {
@@ -145,6 +146,7 @@ async function startRunTx({ client, brand, run }) {
 
 /** Restore a run's prices (v2 edit-safe; legacy v1 from its JSON snapshot). */
 async function restoreTx({ client, brand, run }) {
+  await repo.markExplicitUsd({ client });
   if (Number(run.snapshot_version || 1) >= 2) {
     return repo.restoreRun({ client, brand, discount_id: run.discount_id });
   }

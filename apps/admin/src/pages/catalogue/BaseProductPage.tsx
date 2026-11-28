@@ -30,6 +30,7 @@ import { CostVaultSection } from "./CostVaultSection";
 import { BaseProductWizard } from "./BaseProductWizard";
 import { CloneAndSizesBar } from "./CloneAndSizesBar";
 import { AvailabilityPill } from "./parts";
+import { AutoUsdField } from "./AutoUsdField";
 
 export function BaseProductPage() {
   const { id } = useParams();
@@ -616,20 +617,20 @@ function AddVariantModal({
             />
           </Field>
           <Field label="Storefront price" hint="US Dollar">
-            <NumberField
+            <AutoUsdField
+              ngn={storefront}
               value={storefrontUsd}
               onChange={setStorefrontUsd}
-              suffix="$"
             />
           </Field>
           <Field label="Wholesale price" hint="Naira">
             <NumberField value={wholesale} onChange={setWholesale} suffix="₦" />
           </Field>
           <Field label="Wholesale price" hint="US Dollar">
-            <NumberField
+            <AutoUsdField
+              ngn={wholesale}
               value={wholesaleUsd}
               onChange={setWholesaleUsd}
-              suffix="$"
             />
           </Field>
         </div>

@@ -78,6 +78,7 @@ const MANIFEST = [
   // never discounted twice). Staff ask "how do I run a sale / will bundles get
   // it twice / why didn't my price change go back?", so Praxis needs the rules.
   { file: "TEMPORARY_DISCOUNT.md", type: "product_description" },
+  { file: "USD_FOLLOWS_NGN.md", type: "product_description" },
 ];
 
 // A hand-written orientation chunk so the model always has the big picture even

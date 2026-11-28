@@ -11,6 +11,37 @@ patches; only the in-order `.sql` files.
 
 ---
 
+## 2026-11-28 — Dollar prices follow the Naira price automatically
+
+**Source:** Owner — "once a product is added or a price changes in Naira it
+automatically computes and gives the accurate dollar price"; always (the $ box
+is no longer typed), and sync every existing $ price at the approved rate now.
+
+**Files:** `template/000105_business_usd_follows_ngn.sql.template` (new,
+per-brand, re-runnable), `000401_usd_follows_ngn.sql` (new, shared + both
+schemas + one-off sync). Full write-up: `docs/USD_FOLLOWS_NGN.md`.
+
+- `shared.usd_round(ngn, rate, rounding)` — the rate tool's maths (exact /
+  whole / ninety_nine), ₦0 → $0 under every rounding.
+- `shared.fn_usd_follows_ngn()` — BEFORE INSERT OR UPDATE trigger: $ := ₦ ÷
+  `usd_fx_rate` under `usd_rounding` whenever either side of a pair is written;
+  ₦ cleared → $ cleared; $-only prices kept. Skips: no rate, Care SKUs
+  (non-'base' product variants), and transactions with
+  `set_config('pgh.usd_explicit','on',true)` (temporary discount start/restore,
+  rate tool apply/undo).
+- `trg_usd_follows_ngn` on product_variants, styled_products,
+  styled_product_variants, styled_size_tiers, styled_lace_sizes,
+  styled_product_colours, bundle_offers; `trg_service_offerings_usd_follows_ngn`
+  on shared.service_offerings.
+- `catalogue_config.usd_rounding` (CHECK exact/whole/ninety_nine), backfilled
+  from the last applied run; the rate tool now writes it with the rate.
+- One-off: a live v2 sale's $ item records are rewritten to ₦before/₦after ÷
+  rate (orphan $ records dropped) so its restore lands on ₦ ÷ rate; then every
+  followed $ price that differs is set to ₦ ÷ rate. A live legacy (v1) sale
+  skips the brand.
+
+---
+
 ## 2026-11-28 — Temporary discount: customer announcement + 24h nudge
 
 **Source:** Owner — after a sale is set up, review a short, warm AI-drafted

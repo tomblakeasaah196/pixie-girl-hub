@@ -396,3 +396,54 @@ test("FLH cannot hold retail data and its storefront reads stay wig-only", async
   const storefront = require("../../src/modules/storefront/storefront.service");
   await assert.rejects(storefront.listCareProducts({ brand: "faitlynhair" }));
 });
+
+// ── Temporary discount (a catalogue-wide sale) — the order's sale record ──
+// Last in the file on purpose: it moves a live price and reserves stock.
+test("createOrder during a live sale records the pre-sale price, the savings and the sale; none after it ends", async () => {
+  const salesService = require("../../src/modules/sales/sales.service");
+  const run = await db.query(
+    `INSERT INTO pixiegirl.catalogue_temporary_discounts
+       (status, snapshot_version, discount_type, value, rounding, period_start, period_end)
+     VALUES ('active', 2, 'amount', 1000, 'exact', now() - interval '1 hour', now() + interval '1 day')
+     RETURNING discount_id`,
+  );
+  const runId = run.rows[0].discount_id;
+  // The sale took ₦1,000 off the 100 ml oil's website price (8,000 → 7,000).
+  await db.query(
+    `INSERT INTO pixiegirl.catalogue_temporary_discount_items
+       (discount_id, section, pk, col, before_value, after_value)
+     VALUES ($1, 'variants', $2, 'price_storefront_ngn', 8000, 7000)`,
+    [runId, IDS.v100],
+  );
+  await db.query(`UPDATE pixiegirl.product_variants SET price_storefront_ngn = 7000 WHERE variant_id = $1`, [IDS.v100]);
+
+  const order = await salesService.createOrder({
+    brand: PXG, user: { user_id: null }, request_id: "t-sale-record",
+    input: {
+      contact_id: null, sales_channel: "storefront", order_type: "collection",
+      payment_plan: "full",
+      lines: [{ variant_id: IDS.v100, quantity: 2 }],
+    },
+  });
+  const line = order.lines[0];
+  assert.equal(line.unit_price_ngn, "7000.00", "charged the sale price");
+  assert.equal(line.presale_unit_price_ngn, "8000.00", "records what it cost before the sale");
+  assert.equal(order.sale_savings_ngn, "2000.00", "₦1,000 × 2 saved");
+  assert.equal(order.temporary_discount_id, runId);
+
+  // The sale ends: the price is back and a new order records nothing.
+  await db.query(`UPDATE pixiegirl.product_variants SET price_storefront_ngn = 8000 WHERE variant_id = $1`, [IDS.v100]);
+  await db.query(`UPDATE pixiegirl.catalogue_temporary_discounts SET status = 'ended' WHERE discount_id = $1`, [runId]);
+  const after = await salesService.createOrder({
+    brand: PXG, user: { user_id: null }, request_id: "t-sale-record-after",
+    input: {
+      contact_id: null, sales_channel: "storefront", order_type: "collection",
+      payment_plan: "full",
+      lines: [{ variant_id: IDS.v100, quantity: 1 }],
+    },
+  });
+  assert.equal(after.lines[0].unit_price_ngn, "8000.00");
+  assert.equal(after.lines[0].presale_unit_price_ngn, null);
+  assert.equal(after.sale_savings_ngn, "0.00");
+  assert.equal(after.temporary_discount_id, null);
+});

@@ -59,7 +59,16 @@ const {
   campaignDiscountTotal,
 } = require("./pricing/coupon");
 const { computePointsRedemption } = require("./pricing/points");
-const { assertBundleComplete, computeBundleDiscount } = require("./pricing/bundle");
+const {
+  assertBundleComplete,
+  bundleDiscountParts,
+  isComponentOf,
+} = require("./pricing/bundle");
+// Temporary discount (a catalogue-wide sale): which sale an order was placed
+// under, each line's pre-sale price, and bundle components kept at pre-sale.
+const tempDiscountRepo = require("../catalogue/temporary-discount.repo");
+const styledVariantsRepo = require("../catalogue/styled_variants.repo");
+const saleRecord = require("./pricing/sale-record");
 const { exitIntentMatches } = require("./pricing/exit-intent");
 const { computeTotalsAndLines, computeDepositPolicy } = require("./pricing/totals");
 const { REVENUE_STATES } = require("./order-status");
@@ -192,6 +201,59 @@ async function createOrderTx({ brand, user, request_id, input }) {
           : (channelPrice(ctx, input.sales_channel) ?? 0),
       );
       built.push({ li, ctx, unit, perUnitDiscount: money(0) });
+    }
+
+    // 1b. Temporary discount (a catalogue-wide sale). While one is live:
+    //   · a bundle is priced by the sale's bundle block, never by its items'
+    //     sale — so a component line carrying the sale price (Quick Sale's
+    //     browser-priced lines) or no price (the order form's channel price)
+    //     goes back to its PRE-SALE price here, before any discount runs;
+    //   · every other line sold AT a sale price records what it cost before
+    //     the sale (presale_unit_price_ngn) so the order knows what the
+    //     customer saved (sale_savings_ngn) — nothing recomputes it later.
+    // The live run's item rows are the only input; with no sale both are no-ops.
+    const saleItems = await tempDiscountRepo.liveItemValues({
+      client,
+      brand,
+      keys: built.flatMap(saleRecord.itemKeysFor),
+    });
+    const saleRunId = saleItems.discount_id;
+    const orderBundle = input.bundle_id
+      ? await bundleRepo.getById({ brand, id: input.bundle_id })
+      : null;
+    if (orderBundle) {
+      const isBundleComponent = isComponentOf(orderBundle.components || []);
+      for (const b of built) {
+        if (!isBundleComponent(b)) continue;
+        b.bundleComponent = true;
+        b.bundleOfferId = orderBundle.bundle_id;
+        if (saleRunId) {
+          const pre = saleRecord.bundleComponentUnit({
+            b,
+            items: saleItems.values,
+            channel: input.sales_channel,
+          });
+          if (pre) b.unit = pre;
+        }
+      }
+    }
+    if (saleRunId) {
+      const styledVariantIds = built
+        .map((b) => b.li.styled_variant_id)
+        .filter(Boolean);
+      const styledPrices = styledVariantIds.length
+        ? await styledVariantsRepo.salePricesByIds({
+            client,
+            brand,
+            ids: styledVariantIds,
+          })
+        : null;
+      for (const b of built)
+        b.presaleUnit = saleRecord.presaleUnitFor({
+          b,
+          items: saleItems.values,
+          styledPrices,
+        });
     }
 
     // ── Care & Accessories gate (PR 2) ──────────────────────
@@ -465,8 +527,10 @@ async function createOrderTx({ brand, user, request_id, input }) {
     // discount on the component subtotal (floor-respecting, shared headroom).
     let bundleMeta = null;
     let bundleLineTotal = money(0);
+    // The part of the bundle discount the live sale's bundle block gave.
+    let bundleSaleSavings = money(0);
     if (input.bundle_id) {
-      const bundle = await bundleRepo.getById({ brand, id: input.bundle_id });
+      const bundle = orderBundle;
       if (!bundle || !bundle.is_active)
         throw new AppError(
           "BUNDLE_INVALID",
@@ -476,14 +540,22 @@ async function createOrderTx({ brand, user, request_id, input }) {
       // Component verification + discount amount are pure — pricing/bundle.js
       // (quantity models delegate to retention's quantityBundleDiscount).
       assertBundleComplete(bundle, built);
-      const d = computeBundleDiscount({
+      const parts = bundleDiscountParts({
         bundle,
         built,
         preNetByIdx,
         quantityBundleDiscount: bundleService.quantityBundleDiscount,
       });
       bundleMeta = bundle;
-      bundleLineTotal = applyOrderDiscount(d);
+      bundleLineTotal = applyOrderDiscount(parts.total);
+      // Floor-capped first on the bundle's own discount, so the sale part is
+      // only what actually came off on top of it.
+      const saleApplied = bundleLineTotal.minus(parts.own);
+      bundleSaleSavings = saleApplied.gt(0)
+        ? saleApplied.gt(parts.sale)
+          ? parts.sale
+          : saleApplied
+        : money(0);
     }
 
     // 3.8 Campaign deal ladder (v3): the per-wig position ladder, the bundle
@@ -570,6 +642,22 @@ async function createOrderTx({ brand, user, request_id, input }) {
     // 4. Totals + VAT + persistable line snapshots (pure — pricing/totals.js).
     const { subtotal, discountTotal, taxTotal, lineRows } =
       computeTotalsAndLines({ built, extraShareByIdx, defaultVat });
+
+    // 4a. What the sale saved the customer on this order: each line's list
+    // price drop × quantity, plus the bundle block's reduction (this order's
+    // own bundle step, or the one a storefront/campaign bundle resolver
+    // computed and passed in — internal callers only, never HTTP).
+    let saleSavings = money(0);
+    if (saleRunId) {
+      for (const b of built)
+        if (b.presaleUnit)
+          saleSavings = saleSavings.plus(
+            b.presaleUnit.minus(b.unit).times(b.li.quantity),
+          );
+      saleSavings = saleSavings.plus(bundleSaleSavings);
+      if (input.sale_bundle_savings_ngn)
+        saleSavings = saleSavings.plus(money(input.sale_bundle_savings_ngn));
+    }
     const shipping = shipping0.minus(couponShipping);
     const total = subtotal.minus(discountTotal).plus(taxTotal).plus(shipping);
 
@@ -680,6 +768,11 @@ async function createOrderTx({ brand, user, request_id, input }) {
           requiredDepositNgn !== null && requiredDepositNgn !== undefined
             ? toCurrencyString(requiredDepositNgn)
             : null,
+        // The sale (temporary discount) this order was placed under, and what
+        // it saved the customer — read by Sales → Sale Events. Left to the
+        // column defaults (NULL / 0) when no sale is live.
+        temporary_discount_id: saleRunId || undefined,
+        sale_savings_ngn: saleRunId ? toCurrencyString(saleSavings) : undefined,
       },
     });
 

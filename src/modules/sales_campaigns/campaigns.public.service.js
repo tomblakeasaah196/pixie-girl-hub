@@ -707,7 +707,23 @@ function effectiveCampaignBundlePrice(link, components) {
     subtotal,
     totalUnits,
   );
-  return live !== null ? live : (link.campaign_bundle_price_ngn ?? null);
+  let base = live !== null ? live : (link.campaign_bundle_price_ngn ?? null);
+  // The live sale's bundle block (item-priced bundles; components are priced
+  // pre-sale by listBundleItems). Same order as the landing's displayed price
+  // (campaigns.bundles.service listCampaignBundles): capped at the parts, then
+  // reduced — so the till always equals the price the buyer saw. A bundle with
+  // no campaign price of its own is reduced from its sum of parts, exactly as
+  // the landing shows it.
+  const saleOn =
+    !!link.sale_reduction_type &&
+    link.sale_reduction_value !== null &&
+    link.sale_reduction_value !== undefined;
+  if (base === null || base === undefined) {
+    if (!saleOn) return base;
+    base = subtotal;
+  }
+  if (!saleOn) return base;
+  return bundleService.withBundleSaleReduction(Math.min(Number(base), subtotal), link);
 }
 
 // Brand head-size premium (absolute ₦, S = 0) for a chosen bundle size. The
@@ -894,9 +910,25 @@ async function resolveBundleForCheckout({
       components,
       campaignBundlePrice: effectiveCampaignBundlePrice(link, components),
     });
+  // What the live sale's bundle block took off on top (recorded on the order
+  // as sale savings): the same bundle priced as if no sale were running.
+  let saleSavingsPerBundle = money(0);
+  if (link && link.sale_reduction_type) {
+    const { discountPerBundle: withoutSale } = computeBundleDiscount({
+      components,
+      campaignBundlePrice: effectiveCampaignBundlePrice(
+        { ...link, sale_reduction_type: null, sale_reduction_value: null },
+        components,
+      ),
+    });
+    const diff = discountPerBundle.minus(withoutSale);
+    if (diff.gt(0)) saleSavingsPerBundle = diff;
+  }
   return {
-    orderLines,
+    // The catalogue bundle each component line was sold in (Sale Events).
+    orderLines: orderLines.map((l) => ({ ...l, bundle_offer_id: bundle_id })),
     discountNgn: discountPerBundle.times(copies),
+    saleSavingsNgn: saleSavingsPerBundle.times(copies),
     effectivePrice,
     sumOfParts,
   };
@@ -1308,6 +1340,8 @@ async function checkout({ slug, brand, brandHint, input, ip, user_agent }) {
   // single order-level discount below so the campaign bundle price is actually
   // applied (it never was) without double-counting against the deal ladder.
   let bundlePriceDiscount = money(0);
+  // Of that, what the live sale's bundle block gave (recorded as savings).
+  let bundleSaleSavings = money(0);
 
   for (const cartItem of input.cart) {
     // Only a Care & Accessories SKU may arrive as a bare `variant_id`. Anything
@@ -1339,6 +1373,7 @@ async function checkout({ slug, brand, brandHint, input, ip, user_agent }) {
       });
       orderLines.push(...resolved.orderLines);
       bundlePriceDiscount = bundlePriceDiscount.plus(resolved.discountNgn);
+      bundleSaleSavings = bundleSaleSavings.plus(resolved.saleSavingsNgn || 0);
     } else if (retailVariant) {
       const vr = retailVariant;
       {
@@ -1761,6 +1796,11 @@ async function checkout({ slug, brand, brandHint, input, ip, user_agent }) {
       // quantity tier + reseller/bulk). createOrder applies it order-level and
       // re-clamps against the margin floor.
       campaign_deal_discount_ngn: campaignDealDiscountNgn,
+      // Of the bundle part, what the live sale's bundle block gave (internal;
+      // recorded as the order's sale savings, never changes the charge).
+      sale_bundle_savings_ngn: bundleSaleSavings.gt(money(0))
+        ? toCurrencyString(bundleSaleSavings)
+        : undefined,
       // Server-resolved delivery fee (0 for pickup / unresolved zone). The
       // discount engine still honours a free_shipping coupon on top of this.
       shipping_fee_ngn: shippingFeeNgn,

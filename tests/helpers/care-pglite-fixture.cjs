@@ -39,6 +39,20 @@ const T96 = fs.readFileSync(path.resolve(__dirname, "../../migrations/template/0
 // The Care & Accessories on/off switch (Catalogue → Config, default ON) — the
 // gate reads it from catalogue_config, so the suites run on the real column.
 const T99 = fs.readFileSync(path.resolve(__dirname, "../../migrations/template/000099_business_care_accessories_switch.sql.template"), "utf8");
+// Temporary discount (a catalogue-wide sale): createOrder reads the live sale
+// on every order (000102 runs + 000103 items / order sale record), so the
+// fixture carries the real tables. Their FK targets that this slice of the
+// catalogue doesn't otherwise need are stubbed in TEMP_SALE_DEPS.
+const T102 = fs.readFileSync(path.resolve(__dirname, "../../migrations/template/000102_business_temporary_discount.sql.template"), "utf8");
+const T103 = fs.readFileSync(path.resolve(__dirname, "../../migrations/template/000103_business_temporary_discount_v2.sql.template"), "utf8");
+const TEMP_SALE_DEPS = (B) => `
+CREATE TABLE IF NOT EXISTS shared.users (user_id uuid PRIMARY KEY, email text);
+CREATE TABLE IF NOT EXISTS ${B}.bundle_offers (
+  bundle_id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+  pricing_model text, bundle_price_ngn numeric, bundle_price_usd numeric,
+  is_active boolean NOT NULL DEFAULT true
+);
+`;
 
 // ── Fixture DDL — real columns for every table the PR 2 SQL touches ──
 const SHARED_DDL = `
@@ -501,6 +515,9 @@ async function boot() {
     await db.exec(T95.replace(/\{\{BUSINESS\}\}/g, brand));
     await db.exec(T96.replace(/\{\{BUSINESS\}\}/g, brand));
     await db.exec(T99.replace(/\{\{BUSINESS\}\}/g, brand));
+    await db.exec(TEMP_SALE_DEPS(brand));
+    await db.exec(T102.replace(/\{\{BUSINESS\}\}/g, brand));
+    await db.exec(T103.replace(/\{\{BUSINESS\}\}/g, brand));
     await db.query(
       `INSERT INTO shared.document_numbering (business, document_type, prefix, padding, next_number)
        VALUES ($1,'sales_order',$2,4,1), ($1,'stock_movement',$3,4,1)`,

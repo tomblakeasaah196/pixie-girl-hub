@@ -15,6 +15,7 @@
 const { ex } = require("../../config/database");
 const { t } = require("../../config/brands");
 const { styledVariantStockSql } = require("./availability");
+const { presaleExpr } = require("./temporary-discount.sql");
 function setClause(cols, src, start = 1) {
   const f = [];
   const p = [];
@@ -608,6 +609,49 @@ async function listVariants({ client, brand, styled_id }) {
   return rows;
 }
 
+/**
+ * The sellable ₦ price of specific styled variants NOW and as it was BEFORE
+ * the live sale (temporary discount) — same formula as listVariants:
+ *   COALESCE(override, anchor + colour + size + lace premiums)
+ * with the override and the anchor read at their pre-sale value (the premium
+ * ladders are never discounted). Also the bare anchor both ways, for a line
+ * bought unstyled at the anchor price. Used to record what each order line
+ * would have cost before the sale (Sales → Sale Events).
+ *
+ * @returns {Promise<Map<string,{effective:string|null, presale_effective:string|null,
+ *                                anchor:string|null, presale_anchor:string|null}>>}
+ */
+async function salePricesByIds({ client, brand, ids }) {
+  const out = new Map();
+  const list = (ids || []).filter(Boolean);
+  if (!list.length) return out;
+  const anchorPre = presaleExpr(brand, "styled", "sp.styled_id", "retail_price_ngn", "sp.retail_price_ngn");
+  const overridePre = presaleExpr(
+    brand,
+    "styled_variants",
+    "v.styled_variant_id",
+    "price_override_ngn",
+    "v.price_override_ngn",
+  );
+  const premiums = "c.premium_ngn + st.premium_ngn + COALESCE(ls.premium_ngn, 0)";
+  const { rows } = await ex(client)(
+    `SELECT v.styled_variant_id::text AS id,
+            COALESCE(v.price_override_ngn, sp.retail_price_ngn + ${premiums})::text AS effective,
+            COALESCE(${overridePre}, ${anchorPre} + ${premiums})::text AS presale_effective,
+            sp.retail_price_ngn::text AS anchor,
+            ${anchorPre}::text AS presale_anchor
+       FROM ${t(brand, "styled_product_variants")} v
+       JOIN ${t(brand, "styled_product_colours")} c ON c.colour_id = v.colour_id
+       JOIN ${t(brand, "styled_size_tiers")} st ON st.size_code = v.size_code
+       LEFT JOIN ${t(brand, "styled_lace_sizes")} ls ON ls.lace_code = v.lace_code
+       JOIN ${t(brand, "styled_products")} sp ON sp.styled_id = v.styled_id
+      WHERE v.styled_variant_id = ANY($1::uuid[])`,
+    [list],
+  );
+  for (const r of rows) out.set(r.id, r);
+  return out;
+}
+
 /** Soft-deleted variants of a styled product, with their purge date and the
  *  colour/size/lace labels needed to render the Trash list. */
 async function listTrashedVariants({ client, brand, styled_id }) {
@@ -855,6 +899,7 @@ module.exports = {
   restoreColoursDeletedAt,
   getTrashedColour,
   listVariants,
+  salePricesByIds,
   listTrashedVariants,
   getVariant,
   existingPairs,

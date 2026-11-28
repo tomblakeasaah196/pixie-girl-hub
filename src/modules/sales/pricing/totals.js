@@ -77,6 +77,12 @@ function computeTotalsAndLines({ built, extraShareByIdx, defaultVat }) {
             : "product"),
       service_offering_id: b.li.service_offering_id || null,
       styled_id: b.li.styled_id || null,
+      // Temporary discount (sale) record: the list price before the sale when
+      // this line was sold at a sale price (sale-record.js), and the catalogue
+      // bundle a component line was sold in.
+      // Omitted (column default NULL) when there is nothing to record.
+      presale_unit_price_ngn: b.presaleUnit ? toCurrencyString(b.presaleUnit) : undefined,
+      bundle_offer_id: b.bundleOfferId || b.li.bundle_offer_id || undefined,
     });
   });
   return { subtotal, discountTotal, taxTotal, lineRows };

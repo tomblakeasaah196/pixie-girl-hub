@@ -255,11 +255,13 @@ router.post(
   usdReprice.rejectRequest,
 );
 
-// ── Temporary discount on USD selling prices (Catalogue → Styled tab) ──
-// A sale window: a period plus a reduction (percentage, or a flat ₦ amount),
-// derived from the stored FX rate. No approval step — a merchandising action,
-// gated by catalogue:edit. Reads are view; writes are edit. A discount ends by
-// itself at period_end (cron sweep + a lazy revert on read), or early via undo.
+// ── Temporary discount = a real sale (Catalogue → Styled tab) ──
+// A period plus a reduction (percentage, or a flat ₦ amount) on every website
+// + POS price, in ₦ AND $. Starts on its start date (scheduled when that is in
+// the future), ends by itself at period_end (sweep every minute + a lazy check
+// on read), or early via undo; the end can be moved via extend. Bundles follow
+// the bundle block. No approval step — a merchandising action, gated by
+// catalogue:edit. Reads are view; writes are edit.
 router.get("/temporary-discount", can("view"), tempDiscount.status);
 router.post(
   "/temporary-discount/preview",
@@ -278,6 +280,12 @@ router.post(
   can("edit"),
   tempDiscountV.validateUndo,
   tempDiscount.undo,
+);
+router.post(
+  "/temporary-discount/extend",
+  can("edit"),
+  tempDiscountV.validateExtend,
+  tempDiscount.extend,
 );
 // Import / export engine (PR-B): multi-sheet .xlsx (styled + colours +
 // reference). Literal segments before :id so they're never shadowed.

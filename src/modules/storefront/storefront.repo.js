@@ -11,6 +11,27 @@
 const { query, ex } = require("../../config/database");
 const { VALID_BRANDS, t } = require("../../config/brands");
 const { styledStockSql } = require("../catalogue/availability");
+// Bundle cards price themselves in the browser from these rows, so component
+// prices must be the PRE-SALE ones checkout charges (retention bundle.repo
+// listComponents) and an item-priced bundle must carry the sale's bundle-block
+// reduction — a sale never cuts a bundle through its items.
+const { presaleExpr, bundleSaleCols } = require("../catalogue/temporary-discount.sql");
+
+/** A bundle component's unit price exactly as checkout charges it (retention
+ *  bundle.repo listComponents): pinned variant → product default variant →
+ *  styled anchor, all at their pre-sale value. */
+function bundleComponentPriceSql(brand) {
+  return `COALESCE(
+    (SELECT ${presaleExpr(brand, "variants", "pv.variant_id", "price_storefront_ngn", "pv.price_storefront_ngn")}
+       FROM ${t(brand, "product_variants")} pv WHERE pv.variant_id = bp.variant_id),
+    (SELECT ${presaleExpr(brand, "variants", "dv.variant_id", "price_storefront_ngn", "dv.price_storefront_ngn")}
+       FROM ${t(brand, "product_variants")} dv
+      WHERE dv.product_id = bp.product_id
+      ORDER BY dv.is_default DESC, dv.display_order
+      LIMIT 1),
+    ${presaleExpr(brand, "styled", "sp.styled_id", "retail_price_ngn", "sp.retail_price_ngn")}
+  )`;
+}
 // SINGLE SOURCE for the storefront "from" price (lowest variant price) in BOTH
 // currencies. The expression MIRRORS catalogue/styled_variants.repo.listVariants
 // (effective_price_ngn/usd) so list cards and the detail page never diverge — we
@@ -361,12 +382,13 @@ async function listBundles({ brand }) {
     `SELECT b.bundle_id, b.bundle_code, b.display_name, b.description,
             b.pricing_model, b.bundle_price_ngn, b.discount_value,
             b.hero_image_url, b.display_order,
+            ${bundleSaleCols(brand, "b.pricing_model")},
             COALESCE(
               (SELECT json_agg(json_build_object(
                         'product_id', bp.product_id, 'variant_id', bp.variant_id,
                         'styled_id', bp.styled_id,
                         'name', sp.name, 'slug', sp.slug,
-                        'price_ngn', sp.retail_price_ngn,
+                        'price_ngn', ${bundleComponentPriceSql(brand)},
                         'image_url', (SELECT img.cdn_url
                                         FROM ${t(brand, "product_images")} img
                                        WHERE img.styled_id = sp.styled_id
@@ -458,12 +480,13 @@ async function getBundleByCode({ brand, code }) {
     `SELECT b.bundle_id, b.bundle_code, b.display_name, b.description,
             b.pricing_model, b.bundle_price_ngn, b.discount_value,
             b.hero_image_url, b.display_order,
+            ${bundleSaleCols(brand, "b.pricing_model")},
             COALESCE(
               (SELECT json_agg(json_build_object(
                         'product_id', bp.product_id, 'variant_id', bp.variant_id,
                         'styled_id', bp.styled_id,
                         'name', sp.name, 'slug', sp.slug,
-                        'price_ngn', sp.retail_price_ngn,
+                        'price_ngn', ${bundleComponentPriceSql(brand)},
                         'image_url', (SELECT img.cdn_url
                                         FROM ${t(brand, "product_images")} img
                                        WHERE img.styled_id = sp.styled_id

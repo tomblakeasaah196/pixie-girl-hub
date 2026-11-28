@@ -20,6 +20,10 @@ const { t } = require("../../config/brands");
 // component also counts stock a size-adjacent sibling base could be resized
 // from, exactly as on the storefront (catalogue/availability.js).
 const { rewigBonusSql } = require("../catalogue/availability");
+// A sale (temporary discount) never cuts a bundle through its items: component
+// prices are read PRE-SALE and an item-priced bundle carries the bundle
+// block's reduction instead (see catalogue/temporary-discount.sql).
+const { presaleExpr, bundleSaleCols } = require("../catalogue/temporary-discount.sql");
 function ex(client) {
   return client ? client.query.bind(client) : query;
 }
@@ -52,9 +56,9 @@ async function listBundleItems({ client, brand, bundle_id }) {
             sp.rewig_override           AS styled_rewig_override,
             pv.sku                      AS variant_sku,
             COALESCE(
-              sp.retail_price_ngn,
-              pv.price_storefront_ngn,
-              (SELECT dv.price_storefront_ngn
+              ${presaleExpr(brand, "styled", "sp.styled_id", "retail_price_ngn", "sp.retail_price_ngn")},
+              ${presaleExpr(brand, "variants", "pv.variant_id", "price_storefront_ngn", "pv.price_storefront_ngn")},
+              (SELECT ${presaleExpr(brand, "variants", "dv.variant_id", "price_storefront_ngn", "dv.price_storefront_ngn")}
                  FROM ${t(brand, "product_variants")} dv
                 WHERE dv.product_id = bop.product_id
                 ORDER BY dv.is_default DESC, dv.display_order
@@ -109,6 +113,7 @@ async function listCampaignBundles({ client, brand, campaign_id }) {
             bo.pricing_model    AS src_pricing_model,
             bo.discount_value   AS src_discount_value,
             bo.bundle_price_ngn AS src_bundle_price_ngn,
+            ${bundleSaleCols(brand, "bo.pricing_model")},
             live_stk.live_stock AS live_bundle_stock
        FROM ${t(brand, "sales_campaign_bundles")} scb
        JOIN ${t(brand, "bundle_offers")} bo ON bo.bundle_id = scb.bundle_id
@@ -214,7 +219,8 @@ async function getCampaignBundle({ client, brand, campaign_id, bundle_id }) {
             bo.display_name     AS bundle_name,
             bo.pricing_model    AS src_pricing_model,
             bo.discount_value   AS src_discount_value,
-            bo.bundle_price_ngn AS src_bundle_price_ngn
+            bo.bundle_price_ngn AS src_bundle_price_ngn,
+            ${bundleSaleCols(brand, "bo.pricing_model")}
        FROM ${t(brand, "sales_campaign_bundles")} scb
        JOIN ${t(brand, "bundle_offers")} bo ON bo.bundle_id = scb.bundle_id
       WHERE scb.campaign_id = $1 AND scb.bundle_id = $2

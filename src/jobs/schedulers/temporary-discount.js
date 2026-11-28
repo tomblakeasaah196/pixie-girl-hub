@@ -1,22 +1,18 @@
 /**
- * Temporary-discount expiry sweep (Catalogue → Styled tab, Nov 2026).
+ * Temporary-discount sweep (Catalogue → Styled tab → Temporary discount).
  *
- * A temporary discount is a sale window with an end date. This sweep is what
- * makes the "and then put the prices back" half of the promise actually
- * happen — without it, a forgotten window would quietly sell the catalogue at
- * 10% off forever.
+ * A sale has a start date and an end date. This sweep is what keeps both
+ * promises without anyone opening the Hub:
  *
- * Every 5 minutes, for every brand: any discount whose period_end has passed
- * is reverted from its snapshot and marked 'ended'. Runs under the standard
- * cron advisory lock (jobs/worker.js), so two worker processes can't both run
- * it, and the revert itself claims `status = 'active'` inside a transaction —
- * so even a race with a manual Undo or a lazy read-path revert restores the
- * prices exactly once.
+ *   · a SCHEDULED sale whose start has arrived goes live (₦ + $ prices drop);
+ *   · a LIVE sale whose end has passed is ended and the pre-sale prices put
+ *     back (edit-safe: a price staff changed during the sale is kept).
  *
- * Timing note: the sweep is the backstop, not the guarantee. The read path
- * reverts lazily too (temporary-discount.service#getStatus), so a customer can
- * never be shown sale prices the books don't have. Five minutes is simply how
- * quickly the DATABASE stops carrying the discount when nobody is looking.
+ * Every minute, for every brand, under the standard cron advisory lock
+ * (jobs/worker.js), so two worker processes can't both run it. Each start/end
+ * runs in its own transaction holding the run's row lock and claims the run's
+ * status, so a race with a manual Undo or the lazy status read changes prices
+ * exactly once.
  */
 
 "use strict";
@@ -25,16 +21,27 @@ const { logger } = require("../../config/logger");
 const service = require("../../modules/catalogue/temporary-discount.service");
 
 async function runTemporaryDiscountSweep() {
-  const results = await service.revertExpiredAllBrands({ now: new Date() });
-  for (const { brand, reverted } of results) {
-    logger.info(
-      {
-        brand,
-        reverted: reverted.map((r) => r.discount_id),
-        rows_restored: reverted.reduce((n, r) => n + r.rows_restored, 0),
-      },
-      "temporary discount expired — prices restored",
-    );
+  const results = await service.sweepAllBrands({ now: new Date() });
+  for (const { brand, ended, started } of results) {
+    if (started.length)
+      logger.info(
+        {
+          brand,
+          started: started.map((r) => r.discount_id),
+          rows_changed: started.reduce((n, r) => n + r.rows_changed, 0),
+        },
+        "temporary discount started — sale prices live",
+      );
+    if (ended.length)
+      logger.info(
+        {
+          brand,
+          ended: ended.map((r) => r.discount_id),
+          rows_restored: ended.reduce((n, r) => n + r.rows_restored, 0),
+          kept_edits: ended.reduce((n, r) => n + (r.kept_edits || 0), 0),
+        },
+        "temporary discount ended — prices restored",
+      );
   }
   return results;
 }

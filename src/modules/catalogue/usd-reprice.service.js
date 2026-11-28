@@ -25,6 +25,7 @@ const wf = require("../../workflows/engine");
 const { randomUUID } = require("crypto");
 const { AppError } = require("../../utils/errors");
 const { money, charmRound, Decimal } = require("../../utils/money");
+const { assertBrand } = require("../../config/brands");
 
 /**
  * JS mirror of usd-reprice.repo.roundExpr — converts an NGN amount to USD at a
@@ -128,11 +129,37 @@ async function preview({ brand, rate, rounding }) {
 }
 
 /**
+ * Refuse a reprice while a temporary discount (a sale) is LIVE. The reprice
+ * rewrites every $ price from its ₦ price — during a sale that is the SALE ₦
+ * price, and the sale's end-of-period restore would then (correctly) keep
+ * those values as staff edits, leaving dollar prices at sale level forever.
+ * The sale has to end first; a merely scheduled sale is fine (it plans
+ * against the shelf on its start day).
+ */
+async function assertNoLiveSale({ client, brand }) {
+  const { rows } = await ex(client)(
+    `SELECT 1 FROM ${assertBrand(brand)}.catalogue_temporary_discounts
+      WHERE status = 'active' LIMIT 1`,
+  );
+  if (rows.length)
+    throw new AppError(
+      "SALE_RUNNING",
+      "A temporary discount is live; USD reprice refused",
+      409,
+      {
+        user_message:
+          "A sale (temporary discount) is running. End it, or wait for it to finish, before changing the USD rate — otherwise the dollar prices would keep the sale price.",
+      },
+    );
+}
+
+/**
  * Reprice the catalogue at `rate` inside `client`'s transaction: snapshot the
  * prior values, record the run, persist the rate. Shared by a CEO's direct
  * Apply and an approved request.
  */
 async function applyWithClient({ client, brand, user, rate, rounding }) {
+  await assertNoLiveSale({ client, brand });
   const { snapshot, counts, rows_changed } = await repo.applyAll({
     client,
     brand,
@@ -386,6 +413,7 @@ async function undo({ brand, user, request_id }) {
     });
 
   const rows_restored = await transaction(async (client) => {
+    await assertNoLiveSale({ client, brand });
     const restored = await repo.restoreSnapshot({
       client,
       brand,

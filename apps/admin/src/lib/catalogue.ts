@@ -1947,60 +1947,99 @@ export function useUndoUsdReprice() {
 // ════════════════════════════════════════════════════════════
 // Temporary Discount — a sale window on USD selling prices
 // ════════════════════════════════════════════════════════════
-// A period + a reduction (percentage, or a flat ₦ amount), derived from the
-// stored FX rate exactly like the "Apply USD exchange rate" tool. The server
-// snapshots the prior USD prices, writes the discounted ones, and restores the
-// snapshot at period end — so nothing here recomputes prices, it only drives
-// the endpoints in src/modules/catalogue/temporary-discount.*.
+// Temporary discount = a real SALE on the catalogue. A period + a reduction
+// (percentage, or a flat ₦ amount) on every website + POS price, in ₦ AND $
+// ($ follows ₦ in proportion). Starts on its start date (scheduled when that
+// is in the future), returns to today's prices at the end — edit-safe: a price
+// staff change during the sale is kept. Bundles follow the bundle block. This
+// file only drives src/modules/catalogue/temporary-discount.*.
 // No approval workflow: catalogue:edit is the gate.
 
 export type TemporaryDiscountType = "percentage" | "amount";
 export type TemporaryDiscountRounding = "exact" | "whole" | "ninety_nine";
+/** How bundles are priced during the sale: keep their normal price (default),
+ *  the same reduction once per bundle, or their own reduction. */
+export type TemporaryDiscountBundleMode = "none" | "same" | "own";
+
+/** Per-section counts of what a sale changes (₦ + $ price rows). */
+export interface TemporaryDiscountCounts {
+  variants?: number;
+  styled?: number;
+  styled_variants?: number;
+  bundles?: number;
+  services?: number;
+  total: number;
+}
 
 export interface TemporaryDiscountRun {
   discount_id: string;
   discount_type: TemporaryDiscountType;
   value: number;
   rounding: TemporaryDiscountRounding;
-  fx_rate: number;
+  fx_rate: number | null;
   styled_ids: string[] | null;
   period_start: string;
   period_end: string;
   rows_changed: number;
-  counts: UsdRepriceCounts;
-  status: "active" | "ended" | "undone";
+  counts: TemporaryDiscountCounts;
+  /** scheduled = waiting for its start date; active = live now. */
+  status: "scheduled" | "active" | "ended" | "undone";
   revert_reason: "expired" | "manual" | null;
   reverted_at: string | null;
   applied_at: string;
+  started_at: string | null;
   applied_by_email: string | null;
+  /** 1 = legacy USD-only sale; 2 = ₦ + $ sale. */
+  version: number;
+  bundle_mode: TemporaryDiscountBundleMode;
+  bundle_discount_type: TemporaryDiscountType | null;
+  bundle_value: number | null;
+  /** Prices staff changed during the sale that the restore kept. */
+  kept_edits: number;
+  /** Prices the sale took below their minimum price. */
+  below_floor_count: number;
+}
+
+export interface TemporaryDiscountBundleCounts {
+  fixed: number;
+  item_priced: number;
 }
 
 export interface TemporaryDiscountStatus {
-  /** NGN per 1 USD from Catalogue → Config; null when it has never been set. */
+  /** NGN per 1 USD from Catalogue → Config (informational); null when unset. */
   fx_rate: number | null;
-  /** The live sale window, or null when none is running. */
+  /** The OPEN sale — live or scheduled (see `status`) — or null. */
   active: TemporaryDiscountRun | null;
-  /** Recent windows, newest first (ended + undone included). */
+  /** Recent sales, newest first (ended + undone included). */
   recent: TemporaryDiscountRun[];
-  /** Per-section row counts an apply would touch right now. */
-  counts: UsdRepriceCounts;
+  /** Per-section row counts a sale could touch. */
+  counts: TemporaryDiscountCounts;
+  bundles: TemporaryDiscountBundleCounts;
 }
 
 export interface TemporaryDiscountPreview {
   discount_type: TemporaryDiscountType;
   value: number;
   rounding: TemporaryDiscountRounding;
-  fx_rate: number;
-  counts: UsdRepriceCounts;
+  fx_rate: number | null;
+  bundle_mode: TemporaryDiscountBundleMode;
+  bundle_discount_type: TemporaryDiscountType | null;
+  bundle_value: number | null;
+  counts: TemporaryDiscountCounts;
   sample: {
     name: string;
     ngn: number | null;
+    new_ngn: number | null;
     current_usd: number | null;
     new_usd: number | null;
-    /** The ₦ reduction would take this price to zero — surfaced, not floored. */
+    /** The ₦ amount is at or above this price — left alone, never free. */
     excluded: boolean;
   }[];
+  /** Items the ₦ amount leaves alone (priced at or below it). */
   excluded_count: number;
+  /** Items the sale takes below their minimum price (the floor is not enforced). */
+  below_floor_count: number;
+  bundles: TemporaryDiscountBundleCounts;
 }
 
 export interface TemporaryDiscountInput {
@@ -2009,8 +2048,9 @@ export interface TemporaryDiscountInput {
   rounding: TemporaryDiscountRounding;
   period_start: string;
   period_end: string;
-  /** Omit for every styled product; set to narrow the sale to these. */
-  styled_ids?: string[] | null;
+  bundle_mode: TemporaryDiscountBundleMode;
+  bundle_discount_type?: TemporaryDiscountType | null;
+  bundle_value?: number | null;
 }
 
 /** A discount touches every catalogue price — refetch the lot. */
@@ -2051,16 +2091,30 @@ export function useApplyTemporaryDiscount() {
   });
 }
 
-/** End the live window early and put the prices back. */
+/** End the live sale early and put the prices back (or cancel a scheduled one). */
 export function useUndoTemporaryDiscount() {
   const qc = useQueryClient();
   const brand = useBrand();
   return useMutation({
     mutationFn: (input: { discount_id?: string } = {}) =>
-      api.post<{ status: "undone"; discount_id: string; rows_restored: number }>(
-        "/catalogue/temporary-discount/undo",
-        input,
-      ),
+      api.post<{
+        status: "undone";
+        was: "active" | "scheduled";
+        discount_id: string;
+        rows_restored: number;
+        kept_edits: number;
+      }>("/catalogue/temporary-discount/undo", input),
+    onSuccess: () => invalidateTemporaryDiscount(qc, brand),
+  });
+}
+
+/** Move the end of the open sale — extend it or bring it forward. */
+export function useExtendTemporaryDiscount() {
+  const qc = useQueryClient();
+  const brand = useBrand();
+  return useMutation({
+    mutationFn: (input: { discount_id?: string; period_end: string }) =>
+      api.post<TemporaryDiscountRun>("/catalogue/temporary-discount/extend", input),
     onSuccess: () => invalidateTemporaryDiscount(qc, brand),
   });
 }

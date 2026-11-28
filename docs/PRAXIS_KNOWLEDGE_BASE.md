@@ -1135,6 +1135,42 @@ Girl only, while switched on in Config) · **Categories** · **Collections** ·
   keeps the same percentage off in dollars, and delivery converts at the rate.
   The order locks its dollar total when it's placed, so later rate changes
   never reprice it. Payments are taken in Naira or US Dollars only (Nomba).
+- *Run a site-wide sale / take ₦20,000 (or 10%) off everything for a few days?*
+  Catalogue → **Styled** → **Temporary discount** (`/catalogue`, Styled tab
+  toolbar). Pick the **Sale period** (start + end date), the **Reduction**
+  (**Percentage off** or **Flat ₦ amount off** each item) and the **Bundles**
+  setting, press **Preview**, tick the confirmation, then **Start sale now**
+  (start date today) or **Schedule sale** (a future start date — nothing
+  changes until that day). For the whole period every **website and POS
+  price drops in ₦ and $** — the website, cart, checkout, pay links, WhatsApp/
+  Instagram order links, Quick Sale and sales-campaign pages all charge the sale
+  price — and after the last day everything returns to today's prices **by
+  itself** (checked every minute). Wholesale and partner prices are not touched.
+  A ₦ amount never makes an item free: items priced at or below it keep their
+  price. Dollar prices follow the ₦ cut in proportion (a hand-set $249.99 stays
+  consistent). The preview warns how many items will sell **below their minimum
+  price** (sales are allowed to). Needs Catalogue **edit**; no approval.
+- *Do bundles get the site-wide discount twice?* No. Bundles are already
+  discounted, so in the Temporary discount's **Bundles** setting they **keep
+  their normal bundle price** by default; choose **Same reduction** to give each
+  bundle the sale's reduction once, or **Their own reduction** for a different
+  % or ₦ amount (once per bundle). Either way a bundle's items are always priced
+  at their normal (pre-sale) price inside the bundle — on the website, campaign
+  pages, order links and Quick Sale alike — so a bundle is never cut twice.
+- *Extend a sale, end it early, or cancel a scheduled one?* Catalogue → Styled →
+  **Temporary discount** shows the open sale: **Change the end date** → **Save
+  end date** (longer or shorter), or **End now and restore prices** (a
+  scheduled one shows **Cancel scheduled sale**). Only one sale can be running
+  or scheduled at a time.
+- *I changed a price during a sale — will the sale's end overwrite it?* No. When
+  a sale ends, each price goes back to its pre-sale value only if it still holds
+  the sale price; anything someone changed during the sale keeps the new value
+  (the modal's Recent sales shows how many edits were kept). The **Apply USD
+  exchange rate** tool is blocked while a sale runs — end the sale first.
+- *Do orders remember the sale?* Yes. An order placed during a sale records which
+  sale it was, each line's pre-sale price, and how much the customer saved.
+  Orders, invoices and pay links keep the price they were created at — a sale
+  starting or ending never reprices an existing order.
 
 ### 4.9 Logistics
 **What it's for.** Getting orders to customers — the delivery queue, active

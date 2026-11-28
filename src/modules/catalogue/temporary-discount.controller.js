@@ -13,19 +13,22 @@ const base = (req) => ({
   request_id: req.request_id,
 });
 
+const saleInput = (body) => ({
+  discount_type: body.discount_type,
+  value: body.value,
+  rounding: body.rounding,
+  bundle_mode: body.bundle_mode,
+  bundle_discount_type: body.bundle_discount_type ?? null,
+  bundle_value: body.bundle_value ?? null,
+});
+
 async function status(req, res) {
   res.json({ data: await service.getStatus({ brand: req.brand }) });
 }
 
 async function preview(req, res) {
   res.json({
-    data: await service.preview({
-      brand: req.brand,
-      discount_type: req.body.discount_type,
-      value: req.body.value,
-      rounding: req.body.rounding,
-      styled_ids: req.body.styled_ids ?? null,
-    }),
+    data: await service.preview({ brand: req.brand, ...saleInput(req.body) }),
   });
 }
 
@@ -33,10 +36,7 @@ async function apply(req, res) {
   res.json({
     data: await service.apply({
       ...base(req),
-      discount_type: req.body.discount_type,
-      value: req.body.value,
-      rounding: req.body.rounding,
-      styled_ids: req.body.styled_ids ?? null,
+      ...saleInput(req.body),
       period_start: req.body.period_start,
       period_end: req.body.period_end,
       confirm: req.body.confirm,
@@ -53,4 +53,14 @@ async function undo(req, res) {
   });
 }
 
-module.exports = { status, preview, apply, undo };
+async function extend(req, res) {
+  res.json({
+    data: await service.extend({
+      ...base(req),
+      discount_id: req.body.discount_id ?? null,
+      period_end: req.body.period_end,
+    }),
+  });
+}
+
+module.exports = { status, preview, apply, undo, extend };

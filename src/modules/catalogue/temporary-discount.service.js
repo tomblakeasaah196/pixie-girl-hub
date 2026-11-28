@@ -1,31 +1,38 @@
 /**
- * Temporary discount on USD selling prices — business logic.
- * Transaction + snapshot + revert + audit + event.
+ * Temporary discount — a REAL sale on the catalogue (₦ + $), business logic.
  *
- * Owner directive (Nov 2026): "pick a period, then percentage reduction or
- * amount reduction. Every product's amount reduces by that amount, using the
- * exchange rate in config. Store it in the DB and revert at the end of the
- * period." No approval step — gated by catalogue:edit on the route.
+ * Owner (Nov 2026): "I reduce 20000 off every item and it reduces the price in
+ * catalogue both Naira and dollar and it does so everywhere. Paylink, website,
+ * everywhere. If it is for 10 days it does so for 10 days. From start day to
+ * end day and after that everything becomes normal again."
  *
- * Lifecycle of one discount:
+ * Lifecycle of one sale:
  *
- *   preview  → counts + a before/after sample, writes nothing
- *   apply    → one transaction: snapshot prior USD, write discounted USD,
- *              insert the run row (period + snapshot)
- *   revert   → restore the snapshot, close the run. Three independent paths,
- *              all idempotent and safe to race on `status = 'active'`:
- *                · the cron sweep, once period_end has passed
- *                · a lazy revert on read, so a closed window can never keep
- *                  showing sale prices while the books say full price
- *                · a manual Undo while the window is still open
+ *   preview  → per-section counts, a before → after sample, how many prices
+ *              go below their minimum, how bundles will be priced. Writes
+ *              nothing. Built by the SAME planner the apply uses.
+ *   apply    → start date today or earlier: the sale goes live in one
+ *              transaction (plan → items → shelf). Start date in the future:
+ *              the sale is SCHEDULED and the sweep starts it on the day.
+ *   extend   → move the end of an open sale (longer or shorter).
+ *   end      → the sweep (every minute) restores the shelf once period_end has
+ *              passed; a lazy check on the status read does the same; Undo ends
+ *              it early (or cancels a scheduled one). All three race safely on
+ *              the run's status, so prices are restored exactly once — and only
+ *              where staff haven't changed them during the sale.
  *
- * One live discount per brand — enforced by a partial unique index, so two
+ * Website + POS price lists only (wholesale/partner untouched); the margin
+ * floor is deliberately not enforced, only counted (owner decisions). Bundles
+ * follow the bundle block — see temporary-discount.math.
+ *
+ * One open sale per brand — enforced by a partial unique index, so two
  * simultaneous Applies cannot both win.
  */
 
 "use strict";
 
 const repo = require("./temporary-discount.repo");
+const math = require("./temporary-discount.math");
 const events = require("./catalogue.events");
 const { audit } = require("../../middleware/audit");
 const { transaction } = require("../../config/database");
@@ -58,67 +65,136 @@ function toDto(row) {
     revert_reason: row.revert_reason || null,
     reverted_at: row.reverted_at || null,
     applied_at: row.applied_at,
+    started_at: row.started_at || null,
     applied_by_email: row.applied_by_email || null,
+    // v2: ₦ + $ (legacy runs were USD only).
+    version: Number(row.snapshot_version || 1),
+    bundle_mode: row.bundle_mode || "none",
+    bundle_discount_type: row.bundle_discount_type || null,
+    bundle_value: num(row.bundle_value),
+    kept_edits: Number(row.kept_edits || 0),
+    below_floor_count: Number(row.below_floor_count || 0),
   };
 }
 
+/** The reduction every section gets under a run (bundles: the bundle block). */
+function reductionsFor(run) {
+  const main = { type: run.discount_type, value: Number(run.value) };
+  return { main, bundle: math.bundleReductionFor(run) };
+}
+
 /**
- * Revert every active discount on this brand whose period has closed.
- *
- * Called by the cron sweep (every 5 minutes, all brands) and lazily from the
- * read path. Returns the discounts it actually reverted; a discount already
- * reverted by a racing caller is skipped without touching prices twice.
- *
- * @param {object} args
- * @param {string} args.brand
- * @param {Date} [args.now]
- * @param {object} [args.user]  the staff member whose read triggered it, if any
- * @returns {Promise<Array<{discount_id:string, rows_restored:number}>>}
+ * Plan the whole catalogue under a run. `lock` takes row locks (apply only).
+ * @returns {Promise<{sections: Array<{def, plan}>, counts: object,
+ *                    rows_changed: number, excluded: number, below_floor: number}>}
+ */
+async function planCatalogue({ client, brand, run, lock = false }) {
+  const { main, bundle } = reductionsFor(run);
+  const sections = [];
+  const counts = {};
+  let rowsChanged = 0;
+  let excluded = 0;
+  let belowFloor = 0;
+  for (const def of repo.SECTIONS) {
+    const reduction = def.bundle ? bundle : main;
+    if (!reduction) {
+      counts[def.key] = 0;
+      continue;
+    }
+    const rows = await repo.loadSection({ client, brand, def, lock });
+    const plan = math.planSection(def, rows, reduction, run.rounding);
+    sections.push({ def, plan });
+    counts[def.key] = plan.rows_changed;
+    rowsChanged += plan.rows_changed;
+    excluded += plan.excluded;
+    belowFloor += plan.below_floor;
+  }
+  counts.total = rowsChanged;
+  return { sections, counts, rows_changed: rowsChanged, excluded, below_floor: belowFloor };
+}
+
+/**
+ * Write a planned run onto the shelf (inside the caller's transaction) and
+ * mark it live. Returns what changed.
+ */
+async function startRunTx({ client, brand, run }) {
+  const fx = await repo.configuredFx({ client, brand });
+  const planned = await planCatalogue({ client, brand, run, lock: true });
+  for (const { def, plan } of planned.sections) {
+    if (!plan.items.length) continue;
+    await repo.insertItems({
+      client,
+      brand,
+      discount_id: run.discount_id,
+      section: def.key,
+      items: plan.items,
+    });
+    await repo.writeSection({ client, brand, discount_id: run.discount_id, def });
+  }
+  await repo.markStarted({
+    client,
+    brand,
+    discount_id: run.discount_id,
+    rows_changed: planned.rows_changed,
+    counts: planned.counts,
+    below_floor: planned.below_floor,
+    fx,
+  });
+  return planned;
+}
+
+/** Restore a run's prices (v2 edit-safe; legacy v1 from its JSON snapshot). */
+async function restoreTx({ client, brand, run }) {
+  if (Number(run.snapshot_version || 1) >= 2) {
+    return repo.restoreRun({ client, brand, discount_id: run.discount_id });
+  }
+  const restored = await repo.restoreSnapshot({ client, brand, snapshot: run.snapshot });
+  return { restored, kept_edits: 0 };
+}
+
+/**
+ * End every live sale on this brand whose period has closed. Called by the
+ * sweep (every minute, all brands) and lazily from the status read. Returns
+ * the sales it actually ended; one ended by a racing caller is skipped without
+ * touching prices twice.
  */
 async function revertExpired({ brand, now = new Date(), user = null, request_id }) {
-  const due = await repo.dueRuns({ brand, now });
-  const reverted = [];
-
+  const due = await repo.dueToEnd({ brand, now });
+  const ended = [];
   for (const row of due) {
     try {
       const out = await transaction(async (client) => {
-        const run = await repo.loadRun({
-          client,
-          brand,
-          discount_id: row.discount_id,
-        });
+        const run = await repo.loadRun({ client, brand, discount_id: row.discount_id, lock: true });
         if (!run || run.status !== "active") return null;
-
-        // Claim the transition FIRST: if a racing caller (cron vs lazy read vs
-        // Undo) already closed it, rowCount is 0 and we must not restore again.
+        const r = await restoreTx({ client, brand, run });
+        // Claim AFTER the restore inside the same transaction: the row lock
+        // taken by loadRun already serialises racers, and a failure anywhere
+        // rolls the whole thing back with the run still active (retried next
+        // sweep) — prices can never be stranded half-restored.
         const claimed = await repo.closeRun({
           client,
           brand,
-          discount_id: row.discount_id,
+          discount_id: run.discount_id,
+          from: ["active"],
           status: "ended",
           reason: "expired",
           user_id: user ? user.user_id : null,
+          kept_edits: r.kept_edits,
         });
-        if (!claimed) return null;
-
-        const restored = await repo.restoreSnapshot({
-          client,
-          brand,
-          snapshot: run.snapshot,
-        });
-        return { discount_id: run.discount_id, rows_restored: restored, run };
+        if (!claimed) throw new Error("temporary discount changed state mid-revert");
+        return { run, ...r };
       });
-
       if (!out) continue;
-      reverted.push({
-        discount_id: out.discount_id,
-        rows_restored: out.rows_restored,
+      ended.push({
+        discount_id: out.run.discount_id,
+        rows_restored: out.restored,
+        kept_edits: out.kept_edits,
       });
-
       events.emit("temporary_discount.ended", {
         brand,
-        discount_id: out.discount_id,
-        rows_restored: out.rows_restored,
+        discount_id: out.run.discount_id,
+        rows_restored: out.restored,
+        kept_edits: out.kept_edits,
         reason: "expired",
       });
       await audit({
@@ -126,36 +202,101 @@ async function revertExpired({ brand, now = new Date(), user = null, request_id 
         user_id: user ? user.user_id : null,
         action_key: "catalogue.temporary_discount.reverted",
         target_type: "catalogue_temporary_discount",
-        target_id: out.discount_id,
+        target_id: out.run.discount_id,
         before: {
           discount_type: out.run.discount_type,
           value: Number(out.run.value),
           period_end: out.run.period_end,
         },
-        after: { rows_restored: out.rows_restored, reason: "expired" },
+        after: {
+          rows_restored: out.restored,
+          kept_edits: out.kept_edits,
+          reason: "expired",
+        },
         is_sensitive: true,
         request_id,
       });
     } catch (err) {
-      // One bad discount must not stop the sweep for the rest, and must never
-      // throw into a customer's page render on the lazy path.
-      logger.error(
-        { err, brand, discount_id: row.discount_id },
-        "temporary-discount revert failed",
-      );
+      // One bad sale must not stop the sweep for the rest, and must never
+      // throw into a page render on the lazy path.
+      logger.error({ err, brand, discount_id: row.discount_id }, "temporary-discount revert failed");
     }
   }
-
-  return reverted;
+  return ended;
 }
 
-/** Revert closed windows across every brand — the cron entry point. */
-async function revertExpiredAllBrands({ now = new Date() } = {}) {
+/**
+ * Start every scheduled sale whose start has arrived. A scheduled sale whose
+ * whole window passed while nothing was running (worker down) is closed
+ * without ever touching prices — a sale is never applied after its end.
+ */
+async function startDue({ brand, now = new Date() }) {
+  const due = await repo.dueToStart({ brand, now });
+  const started = [];
+  for (const row of due) {
+    try {
+      const out = await transaction(async (client) => {
+        const run = await repo.loadRun({ client, brand, discount_id: row.discount_id, lock: true });
+        if (!run || run.status !== "scheduled") return null;
+        if (new Date(run.period_end) <= now) {
+          await repo.closeRun({
+            client,
+            brand,
+            discount_id: run.discount_id,
+            from: ["scheduled"],
+            status: "ended",
+            reason: "expired",
+          });
+          return { run, skipped: true };
+        }
+        const planned = await startRunTx({ client, brand, run });
+        return { run, planned };
+      });
+      if (!out) continue;
+      if (out.skipped) {
+        logger.warn({ brand, discount_id: out.run.discount_id }, "scheduled temporary discount expired before it could start");
+        continue;
+      }
+      started.push({ discount_id: out.run.discount_id, rows_changed: out.planned.rows_changed });
+      events.emit("temporary_discount.started", {
+        brand,
+        discount_id: out.run.discount_id,
+        discount_type: out.run.discount_type,
+        value: Number(out.run.value),
+        rows_changed: out.planned.rows_changed,
+        period_start: out.run.period_start,
+        period_end: out.run.period_end,
+      });
+      await audit({
+        business: brand,
+        user_id: null,
+        action_key: "catalogue.temporary_discount.started",
+        target_type: "catalogue_temporary_discount",
+        target_id: out.run.discount_id,
+        after: {
+          rows_changed: out.planned.rows_changed,
+          counts: out.planned.counts,
+          below_floor: out.planned.below_floor,
+        },
+        is_sensitive: true,
+      });
+    } catch (err) {
+      logger.error({ err, brand, discount_id: row.discount_id }, "temporary-discount start failed");
+    }
+  }
+  return started;
+}
+
+/** The sweep: start what is due, end what is over — every brand. */
+async function sweepAllBrands({ now = new Date() } = {}) {
   const out = [];
   for (const brand of BRANDS) {
     try {
-      const done = await revertExpired({ brand, now });
-      if (done.length) out.push({ brand, reverted: done });
+      // End first: a sale ending and the next one starting in the same minute
+      // must restore before the new one plans against the shelf.
+      const ended = await revertExpired({ brand, now });
+      const started = await startDue({ brand, now });
+      if (ended.length || started.length) out.push({ brand, ended, started });
     } catch (err) {
       logger.error({ err, brand }, "temporary-discount sweep failed for brand");
     }
@@ -163,120 +304,140 @@ async function revertExpiredAllBrands({ now = new Date() } = {}) {
   return out;
 }
 
-/**
- * Status for the modal: the live discount (if any), recent history, the FX
- * rate the derivation will use, and the per-section counts an apply would hit
- * right now.
- */
-async function getStatus({ brand }) {
-  // A closed window is reverted before anything is reported, so the modal can
-  // never show "active" for a period that has already ended.
-  await revertExpired({ brand });
-
-  const [active, recent, fx] = await Promise.all([
-    repo.activeRun({ brand }),
-    repo.recentRuns({ brand, limit: 5 }),
-    repo.configuredFx({ brand }),
-  ]);
-
-  // Counts are only meaningful against a concrete reduction, which the modal
-  // hasn't picked yet on open — so report the size of the catalogue it can
-  // touch, un-narrowed.
-  const counts = await repo.counts({ brand });
-
-  return {
-    fx_rate: fx,
-    active: toDto(active),
-    recent: recent.map(toDto),
-    counts,
-  };
+/** Back-compat name for the expiry half of the sweep. */
+async function revertExpiredAllBrands({ now = new Date() } = {}) {
+  return sweepAllBrands({ now });
 }
 
 /**
- * Read-only preview: per-section counts + a before/after sample of real styled
- * products. Nothing is written.
+ * Status for the modal: the open sale (scheduled or live), recent history, the
+ * stored ₦/$ rate, catalogue sizes and how bundles split.
+ */
+async function getStatus({ brand }) {
+  // Settle the clock first, so the modal never shows a stale state.
+  await revertExpired({ brand });
+  await startDue({ brand });
+
+  const [open, recent, fx, counts, bundles] = await Promise.all([
+    repo.openRun({ brand }),
+    repo.recentRuns({ brand, limit: 5 }),
+    repo.configuredFx({ brand }),
+    repo.sectionCounts({ brand }),
+    repo.bundleCounts({ brand }),
+  ]);
+
+  return {
+    fx_rate: fx,
+    // `active` keeps its v1 meaning for older clients: the open sale, live or
+    // scheduled (its `status` says which).
+    active: toDto(open),
+    recent: recent.map(toDto),
+    counts,
+    bundles,
+  };
+}
+
+/** Normalise the bundle block input into run columns. */
+function bundleInput({ bundle_mode = "none", bundle_discount_type = null, bundle_value = null }) {
+  if (bundle_mode === "own") {
+    return {
+      bundle_mode,
+      bundle_discount_type,
+      bundle_value: Number(bundle_value),
+    };
+  }
+  return { bundle_mode: bundle_mode === "same" ? "same" : "none", bundle_discount_type: null, bundle_value: null };
+}
+
+/**
+ * Read-only preview, built by the same planner the apply uses: per-section
+ * counts, a before → after sample, items the ₦ amount leaves alone, prices
+ * that go below their minimum, and how bundles are priced.
  */
 async function preview({
   brand,
   discount_type,
   value,
   rounding = "exact",
-  styled_ids = null,
+  bundle_mode,
+  bundle_discount_type,
+  bundle_value,
 }) {
-  const fx = await repo.configuredFx({ brand });
-  if (!fx) {
-    fail(
-      "FX_RATE_MISSING",
-      "No USD exchange rate is configured for this brand",
-      409,
-      "Set the USD exchange rate in Catalogue → Config first — a temporary discount is derived from it.",
-    );
-  }
-
-  const [counts, sample] = await Promise.all([
-    repo.counts({
-      brand,
-      styledIds: styled_ids,
-      minNgn: discount_type === "amount" ? Number(value) : null,
-    }),
-    repo.sampleStyled({ brand, limit: 5, styledIds: styled_ids }),
+  const run = {
+    discount_type,
+    value,
+    rounding,
+    ...bundleInput({ bundle_mode, bundle_discount_type, bundle_value }),
+  };
+  const [planned, sample, fx, bundles] = await Promise.all([
+    planCatalogue({ brand, run }),
+    repo.sampleStyled({ brand, limit: 5 }),
+    repo.configuredFx({ brand }),
+    repo.bundleCounts({ brand }),
   ]);
-
+  const main = { type: discount_type, value: Number(value) };
   const rows = sample.map((s) => {
-    const out = repo.previewUsd(s.retail_price_ngn, fx, {
-      type: discount_type,
-      value,
-      rounding,
-    });
+    const ngnAfter = math.reduceNgn(s.retail_price_ngn, main);
+    const usdAfter = ngnAfter
+      ? math.followUsd(s.retail_price_usd, s.retail_price_ngn, ngnAfter, rounding)
+      : null;
     return {
       name: s.name,
       ngn: num(s.retail_price_ngn),
+      new_ngn: ngnAfter ? Number(ngnAfter.toFixed(2)) : null,
       current_usd: num(s.retail_price_usd),
-      new_usd: out.usd,
-      excluded: out.excluded,
+      new_usd: usdAfter ? Number(usdAfter.toFixed(2)) : num(s.retail_price_usd),
+      // Kept for older clients: true when the ₦ amount leaves the price alone.
+      excluded: !ngnAfter,
     };
   });
-
   return {
     discount_type,
     value: Number(value),
     rounding,
     fx_rate: fx,
-    counts,
+    bundle_mode: run.bundle_mode,
+    bundle_discount_type: run.bundle_discount_type,
+    bundle_value: run.bundle_value,
+    counts: planned.counts,
     sample: rows,
-    // Anything excluded is a price the ₦ amount would take to zero or below —
-    // surfaced, never silently floored.
-    excluded_count: rows.filter((r) => r.excluded).length,
+    excluded_count: planned.excluded,
+    below_floor_count: planned.below_floor,
+    bundles,
   };
 }
 
-/** Post-commit: event + audit for an applied discount. */
-async function recordApplied({ brand, user, request_id, run }) {
-  events.emit("temporary_discount.applied", {
+/** Post-commit: event + audit for a sale that was scheduled or went live. */
+async function recordApplied({ brand, user, request_id, run, planned }) {
+  events.emit(planned ? "temporary_discount.applied" : "temporary_discount.scheduled", {
     brand,
     discount_id: run.discount_id,
     discount_type: run.discount_type,
-    value: run.value,
-    rows_changed: run.rows_changed,
+    value: Number(run.value),
+    rows_changed: planned ? planned.rows_changed : 0,
     period_start: run.period_start,
     period_end: run.period_end,
   });
   await audit({
     business: brand,
     user_id: user ? user.user_id : null,
-    action_key: "catalogue.temporary_discount.applied",
+    action_key: planned
+      ? "catalogue.temporary_discount.applied"
+      : "catalogue.temporary_discount.scheduled",
     target_type: "catalogue_temporary_discount",
     target_id: run.discount_id,
     after: {
       discount_type: run.discount_type,
-      value: run.value,
-      fx_rate: run.fx_rate,
+      value: Number(run.value),
       rounding: run.rounding,
-      styled_ids: run.styled_ids || null,
+      bundle_mode: run.bundle_mode,
+      bundle_discount_type: run.bundle_discount_type,
+      bundle_value: run.bundle_value,
       period_start: run.period_start,
       period_end: run.period_end,
-      rows_changed: run.rows_changed,
-      counts: run.counts,
+      rows_changed: planned ? planned.rows_changed : 0,
+      counts: planned ? planned.counts : {},
+      below_floor: planned ? planned.below_floor : 0,
     },
     is_sensitive: true,
     request_id,
@@ -284,10 +445,8 @@ async function recordApplied({ brand, user, request_id, run }) {
 }
 
 /**
- * Apply the discount: snapshot, write, record — one transaction.
- *
- * Refused while another discount is live; it must be ended or undone first,
- * because two overlapping discounts cannot both own the same price columns.
+ * Apply a sale: live now when its start has arrived, otherwise scheduled.
+ * Refused while another sale is open — two sales cannot own the same prices.
  */
 async function apply({
   brand,
@@ -296,10 +455,13 @@ async function apply({
   discount_type,
   value,
   rounding = "exact",
-  styled_ids = null,
   period_start,
   period_end,
+  bundle_mode,
+  bundle_discount_type,
+  bundle_value,
   confirm,
+  now = new Date(),
 }) {
   if (confirm !== true) {
     fail(
@@ -310,166 +472,221 @@ async function apply({
     );
   }
 
-  // Reverting closed windows first means an expired discount that the cron
-  // hasn't reached yet can't block a fresh one.
-  await revertExpired({ brand });
+  // Settle the clock: an expired sale the sweep hasn't reached can't block a
+  // new one.
+  await revertExpired({ brand, now });
 
-  const out = await transaction(async (client) => {
-    const live = await repo.activeRun({ client, brand });
-    if (live) {
+  const bundle = bundleInput({ bundle_mode, bundle_discount_type, bundle_value });
+  const startsNow = new Date(period_start) <= now;
+
+  let out;
+  try {
+    out = await transaction(async (client) => {
+      const open = await repo.openRun({ client, brand, lock: true });
+      if (open) {
+        fail(
+          "DISCOUNT_ALREADY_ACTIVE",
+          "A temporary discount is already open for this brand",
+          409,
+          open.status === "scheduled"
+            ? "A sale is already scheduled. Cancel it, or wait for it to finish, before setting up another."
+            : "A sale is already running. End it, or let it finish, before starting another.",
+          { details: { discount_id: open.discount_id, status: open.status } },
+        );
+      }
+      const fx = await repo.configuredFx({ client, brand });
+      const inserted = await repo.insertRun({
+        client,
+        brand,
+        status: startsNow ? "active" : "scheduled",
+        type: discount_type,
+        value,
+        rounding,
+        fx,
+        period_start,
+        period_end,
+        ...bundle,
+        applied_by: user ? user.user_id : null,
+      });
+      const run = {
+        discount_id: inserted.discount_id,
+        discount_type,
+        value: Number(value),
+        rounding,
+        period_start,
+        period_end,
+        ...bundle,
+      };
+      const planned = startsNow ? await startRunTx({ client, brand, run }) : null;
+      return { run, planned, applied_at: inserted.applied_at };
+    });
+  } catch (err) {
+    // Two Applies at the same instant: the open-sale unique index lets one win.
+    if (err && err.code === "23505")
       fail(
         "DISCOUNT_ALREADY_ACTIVE",
-        "A temporary discount is already active for this brand",
+        "A temporary discount is already open for this brand",
         409,
-        "A temporary discount is already running. Undo it, or let its period end, before starting another.",
-        { details: { discount_id: live.discount_id } },
+        "Another sale was just set up. Reopen the window to see it.",
       );
-    }
+    throw err;
+  }
 
-    const fx = await repo.configuredFx({ client, brand });
-    if (!fx) {
-      fail(
-        "FX_RATE_MISSING",
-        "No USD exchange rate is configured for this brand",
-        409,
-        "Set the USD exchange rate in Catalogue → Config first — a temporary discount is derived from it.",
-      );
-    }
+  await recordApplied({ brand, user, request_id, run: out.run, planned: out.planned });
 
-    const { snapshot, counts, rows_changed } = await repo.applyAll({
-      client,
-      brand,
-      type: discount_type,
-      value,
-      fx,
-      rounding,
-      styledIds: styled_ids,
-    });
-
-    const run = await repo.insertRun({
-      client,
-      brand,
-      type: discount_type,
-      value,
-      rounding,
-      fx,
-      styledIds: styled_ids,
-      period_start,
-      period_end,
-      rows_changed,
-      snapshot,
-      counts,
-      applied_by: user ? user.user_id : null,
-    });
-
-    return {
-      ...run,
-      discount_type,
-      value: Number(value),
-      rounding,
-      fx_rate: fx,
-      styled_ids: styled_ids && styled_ids.length ? styled_ids : null,
-      period_start,
-      period_end,
-      rows_changed,
-      counts,
-      counts_snapshot: counts,
-    };
-  });
-
-  await recordApplied({ brand, user, request_id, run: out });
-
-  // The run IS live now, so its status is 'active' — the caller learns the
-  // action succeeded from this being a 200 plus a run they can act on.
-  return toDto({ ...out, counts: out.counts_snapshot });
+  const fresh = await repo.openRun({ brand });
+  return toDto(
+    fresh && fresh.discount_id === out.run.discount_id
+      ? fresh
+      : { ...out.run, status: out.planned ? "active" : "scheduled", applied_at: out.applied_at, snapshot_version: 2 },
+  );
 }
 
 /**
- * End the live discount early and put the prices back. Same restore as the
- * cron, but the owner asked for it — so the reason is recorded as 'manual'.
+ * End the open sale now: a live one has its prices restored (edit-safe); a
+ * scheduled one is simply cancelled (nothing was ever changed).
  */
 async function undo({ brand, user, request_id, discount_id = null }) {
   const out = await transaction(async (client) => {
-    const live = await repo.activeRun({ client, brand });
-    if (!live) {
+    const open = await repo.openRun({ client, brand, lock: true });
+    if (!open) {
       fail(
         "NO_ACTIVE_DISCOUNT",
-        "There is no active temporary discount to undo",
+        "There is no open temporary discount to undo",
         409,
-        "There is no temporary discount running right now.",
+        "There is no sale running or scheduled right now.",
       );
     }
-    // A caller that named a different discount is looking at stale state.
-    if (discount_id && live.discount_id !== discount_id) {
+    if (discount_id && open.discount_id !== discount_id) {
       fail(
         "DISCOUNT_CHANGED",
-        "That discount is no longer the active one",
+        "That discount is no longer the open one",
         409,
-        "That discount has already ended. Reopen the window to see the current state.",
+        "That sale has already ended. Reopen the window to see the current state.",
       );
     }
-
-    // Read the snapshot FIRST: once the row is closed it can never be
-    // closed again (closeRun only matches status = 'active'), so a failure
-    // between the two steps would strand the sale prices permanently.
-    const run = await repo.loadRun({
-      client,
-      brand,
-      discount_id: live.discount_id,
-    });
-
+    const run = await repo.loadRun({ client, brand, discount_id: open.discount_id, lock: true });
+    const was = run.status;
+    let r = { restored: 0, kept_edits: 0 };
+    if (was === "active") r = await restoreTx({ client, brand, run });
     const claimed = await repo.closeRun({
       client,
       brand,
-      discount_id: live.discount_id,
+      discount_id: run.discount_id,
+      from: [was],
       status: "undone",
       reason: "manual",
       user_id: user ? user.user_id : null,
+      kept_edits: r.kept_edits,
     });
     if (!claimed) {
       fail(
         "NO_ACTIVE_DISCOUNT",
         "The discount ended before it could be undone",
         409,
-        "That discount just ended. Reopen the window to see the current state.",
+        "That sale just ended. Reopen the window to see the current state.",
       );
     }
-
-    const restored = await repo.restoreSnapshot({
-      client,
-      brand,
-      snapshot: run.snapshot,
-    });
-    return { run, restored };
+    return { run, ...r, was };
   });
 
   events.emit("temporary_discount.undone", {
     brand,
     discount_id: out.run.discount_id,
     rows_restored: out.restored,
+    kept_edits: out.kept_edits,
+    was: out.was,
   });
   await audit({
     business: brand,
     user_id: user ? user.user_id : null,
-    action_key: "catalogue.temporary_discount.undone",
+    action_key:
+      out.was === "scheduled"
+        ? "catalogue.temporary_discount.cancelled"
+        : "catalogue.temporary_discount.undone",
     target_type: "catalogue_temporary_discount",
     target_id: out.run.discount_id,
     before: {
+      status: out.was,
       discount_type: out.run.discount_type,
       value: Number(out.run.value),
       period_start: out.run.period_start,
       period_end: out.run.period_end,
     },
-    after: { rows_restored: out.restored, reason: "manual" },
+    after: { rows_restored: out.restored, kept_edits: out.kept_edits, reason: "manual" },
     is_sensitive: true,
     request_id,
   });
 
   return {
     status: "undone",
+    was: out.was,
     discount_id: out.run.discount_id,
     rows_restored: out.restored,
+    kept_edits: out.kept_edits,
   };
+}
+
+/**
+ * Move the end of the open sale — extend it, or bring it forward. The new end
+ * must be in the future and after the start; to stop right now, use undo.
+ */
+async function extend({ brand, user, request_id, discount_id = null, period_end, now = new Date() }) {
+  const out = await transaction(async (client) => {
+    const open = await repo.openRun({ client, brand, lock: true });
+    if (!open) {
+      fail(
+        "NO_ACTIVE_DISCOUNT",
+        "There is no open temporary discount to change",
+        409,
+        "There is no sale running or scheduled right now.",
+      );
+    }
+    if (discount_id && open.discount_id !== discount_id) {
+      fail(
+        "DISCOUNT_CHANGED",
+        "That discount is no longer the open one",
+        409,
+        "That sale has already ended. Reopen the window to see the current state.",
+      );
+    }
+    const end = new Date(period_end);
+    if (end <= now)
+      fail(
+        "PERIOD_IN_PAST",
+        "The new end is not in the future",
+        422,
+        "Pick an end date in the future — to stop the sale now, use “End now”.",
+      );
+    if (end <= new Date(open.period_start))
+      fail(
+        "PERIOD_INVALID",
+        "The new end is before the start",
+        422,
+        "The sale must end after it starts.",
+      );
+    const row = await repo.setPeriodEnd({ client, brand, discount_id: open.discount_id, period_end });
+    return { open, row };
+  });
+
+  events.emit("temporary_discount.extended", {
+    brand,
+    discount_id: out.open.discount_id,
+    period_end: out.row.period_end,
+    previous_period_end: out.open.period_end,
+  });
+  await audit({
+    business: brand,
+    user_id: user ? user.user_id : null,
+    action_key: "catalogue.temporary_discount.period_changed",
+    target_type: "catalogue_temporary_discount",
+    target_id: out.open.discount_id,
+    before: { period_end: out.open.period_end },
+    after: { period_end: out.row.period_end },
+    request_id,
+  });
+  const fresh = await repo.openRun({ brand });
+  return toDto(fresh);
 }
 
 module.exports = {
@@ -477,6 +694,12 @@ module.exports = {
   preview,
   apply,
   undo,
+  extend,
   revertExpired,
+  startDue,
+  sweepAllBrands,
   revertExpiredAllBrands,
+  // exported for tests
+  planCatalogue,
+  toDto,
 };

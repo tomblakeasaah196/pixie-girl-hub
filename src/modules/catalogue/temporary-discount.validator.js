@@ -33,9 +33,12 @@ const baseShape = {
   // is per-type (see the refine) so 0 < value < 100 for a percentage.
   value: z.coerce.number().positive().max(100_000_000),
   rounding,
-  // Optional narrowing to specific styled products. Empty/null = every styled
-  // product the catalogue rule already includes.
-  styled_ids: z.array(z.string().uuid()).max(500).nullish(),
+  // The bundle block (owner decision): bundles keep their normal price unless
+  // told otherwise — 'same' gives each bundle the same reduction ONCE, 'own'
+  // gives them their own percentage or flat ₦ amount (once per bundle).
+  bundle_mode: z.enum(["none", "same", "own"]).default("none"),
+  bundle_discount_type: discountType.nullish(),
+  bundle_value: z.coerce.number().positive().max(100_000_000).nullish(),
   period_start: flexDatetime({ dateOnlyTime: "00:00:00" }),
   period_end: flexDatetime({ dateOnlyTime: "23:59:59" }),
 };
@@ -49,21 +52,36 @@ function checkPeriod(startIso, endIso) {
   return null;
 }
 
-const previewSchema = z
-  .object(baseShape)
-  .strict()
-  .superRefine((v, ctx) => {
-    const valueIssue = checkValue(v.discount_type, v.value);
-    if (valueIssue)
-      ctx.addIssue({ code: z.ZodIssueCode.custom, path: ["value"], message: valueIssue });
-    const periodIssue = checkPeriod(v.period_start, v.period_end);
-    if (periodIssue)
+/** Shared refinements for preview + apply. */
+function refineSale(v, ctx) {
+  const valueIssue = checkValue(v.discount_type, v.value);
+  if (valueIssue)
+    ctx.addIssue({ code: z.ZodIssueCode.custom, path: ["value"], message: valueIssue });
+  if (v.bundle_mode === "own") {
+    if (!v.bundle_discount_type)
       ctx.addIssue({
         code: z.ZodIssueCode.custom,
-        path: ["period_end"],
-        message: periodIssue,
+        path: ["bundle_discount_type"],
+        message: "Pick how bundles are reduced.",
       });
-  });
+    if (!v.bundle_value)
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ["bundle_value"],
+        message: "Enter the bundle reduction.",
+      });
+    else if (v.bundle_discount_type) {
+      const bundleIssue = checkValue(v.bundle_discount_type, v.bundle_value);
+      if (bundleIssue)
+        ctx.addIssue({ code: z.ZodIssueCode.custom, path: ["bundle_value"], message: bundleIssue });
+    }
+  }
+  const periodIssue = checkPeriod(v.period_start, v.period_end);
+  if (periodIssue)
+    ctx.addIssue({ code: z.ZodIssueCode.custom, path: ["period_end"], message: periodIssue });
+}
+
+const previewSchema = z.object(baseShape).strict().superRefine(refineSale);
 
 const applySchema = z
   .object({
@@ -72,22 +90,19 @@ const applySchema = z
     confirm: z.literal(true),
   })
   .strict()
-  .superRefine((v, ctx) => {
-    const valueIssue = checkValue(v.discount_type, v.value);
-    if (valueIssue)
-      ctx.addIssue({ code: z.ZodIssueCode.custom, path: ["value"], message: valueIssue });
-    const periodIssue = checkPeriod(v.period_start, v.period_end);
-    if (periodIssue)
-      ctx.addIssue({
-        code: z.ZodIssueCode.custom,
-        path: ["period_end"],
-        message: periodIssue,
-      });
-  });
+  .superRefine(refineSale);
 
-// Undo names the discount the caller believes is live, so a stale modal can't
-// silently end a newer one. Optional — omitting it just undoes whatever is live.
+// Undo names the discount the caller believes is open, so a stale modal can't
+// silently end a newer one. Optional — omitting it just ends whatever is open.
 const undoSchema = z.object({ discount_id: z.string().uuid().optional() }).strict();
+
+// Move the end of the open sale (extend or shorten). A bare date = end of day.
+const extendSchema = z
+  .object({
+    discount_id: z.string().uuid().optional(),
+    period_end: flexDatetime({ dateOnlyTime: "23:59:59" }),
+  })
+  .strict();
 
 const mw = (s) => (req, _res, next) => {
   req.body = s.parse(req.body ?? {});
@@ -98,4 +113,9 @@ module.exports = {
   validatePreview: mw(previewSchema),
   validateApply: mw(applySchema),
   validateUndo: mw(undoSchema),
+  validateExtend: mw(extendSchema),
+  // exported for tests
+  previewSchema,
+  applySchema,
+  extendSchema,
 };

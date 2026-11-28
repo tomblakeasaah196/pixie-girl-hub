@@ -16,6 +16,7 @@ const collage = require("../../services/collage.service");
 const { transaction } = require("../../config/database");
 const { audit } = require("../../middleware/audit");
 const { money, toCurrencyString } = require("../../utils/money");
+const { applyBundleSaleReduction } = require("../catalogue/temporary-discount.math");
 const { NotFoundError, AppError } = require("../../utils/errors");
 
 // Wordmark shown on the generated collage's eyebrow, per brand.
@@ -102,6 +103,11 @@ function computeBundleEconomics({
   bundle_price_ngn,
   subtotal_ngn,
   units,
+  // The live sale's bundle-block reduction (temporary-discount.sql
+  // bundleSaleCols) — set only on ITEM-PRICED bundles while a sale runs; it
+  // comes off AFTER the bundle's own discount, a flat ₦ amount once per bundle.
+  sale_reduction_type = null,
+  sale_reduction_value = null,
 }) {
   const subtotal = money(subtotal_ngn || 0);
   const unitCount = Math.max(1, Number(units) || 0);
@@ -136,7 +142,21 @@ function computeBundleEconomics({
       effective = subtotal;
   }
   if (effective.lt(0)) effective = money(0);
-  return { subtotal, discount, effective, units: unitCount };
+  const sale = applyBundleSaleReduction(effective, {
+    sale_reduction_type,
+    sale_reduction_value,
+  });
+  if (sale.reduction.gt(0)) {
+    effective = sale.price;
+    discount = discount.plus(sale.reduction);
+  }
+  return {
+    subtotal,
+    discount,
+    effective,
+    units: unitCount,
+    sale_reduction: sale.reduction,
+  };
 }
 
 /** Sum a component list to { subtotal, units } using each line's resolved
@@ -174,12 +194,17 @@ function decorateBundle(bundle) {
     bundle_price_ngn: bundle.bundle_price_ngn,
     subtotal_ngn: subtotal,
     units,
+    sale_reduction_type: bundle.sale_reduction_type,
+    sale_reduction_value: bundle.sale_reduction_value,
   });
   return {
     ...bundle,
     component_subtotal_ngn: Number(toCurrencyString(econ.subtotal)),
     discount_ngn: Number(toCurrencyString(econ.discount)),
     effective_price_ngn: Number(toCurrencyString(econ.effective)),
+    // The part of discount_ngn that the live sale's bundle block gave (0 when
+    // no sale is running or the block says "don't discount bundles").
+    sale_reduction_ngn: Number(toCurrencyString(econ.sale_reduction)),
     unit_count: econ.units,
   };
 }
@@ -293,16 +318,19 @@ async function priceBundle({ brand, bundle_id, component_subtotal_ngn }) {
     (n, c) => n + (Number(c.quantity) || 1),
     0,
   );
-  const { discount, effective } = computeBundleEconomics({
+  const { discount, effective, sale_reduction } = computeBundleEconomics({
     pricing_model: bundle.pricing_model,
     discount_value: bundle.discount_value,
     bundle_price_ngn: bundle.bundle_price_ngn,
     subtotal_ngn: component_subtotal_ngn,
     units,
+    sale_reduction_type: bundle.sale_reduction_type,
+    sale_reduction_value: bundle.sale_reduction_value,
   });
   const out = {
     pricing_model: bundle.pricing_model,
     discount_ngn: toCurrencyString(discount),
+    sale_reduction_ngn: toCurrencyString(sale_reduction),
   };
   // Preserve the historical shape: the fixed model also echoes its flat price.
   if (bundle.pricing_model === "fixed_bundle_price") {

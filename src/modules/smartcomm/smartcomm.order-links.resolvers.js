@@ -242,6 +242,35 @@ async function resolveRetailItem(business, it) {
  *  base product's stock variant — the pinned one when the styled record
  *  has it, else the base's default variant (mirrors the ERP-wide
  *  product-search resolver in apps/admin/src/lib/product-search.ts). */
+/**
+ * A link minted BEFORE a sale snapshotted the item's normal price. While a sale
+ * (temporary discount) runs, that line follows the sale like every other
+ * surface: when the snapshot equals the variant's PRE-SALE price, the link
+ * shows and charges today's sale price instead. A price staff deliberately set
+ * to anything else (a negotiated quote) is left exactly as it is. Returns the
+ * sale price string, or null to keep the snapshot.
+ */
+async function saleAdjustedSnapshot(business, it) {
+  if (!it || !it.styled_variant_id || it.price_ngn === undefined || it.price_ngn === null)
+    return null;
+  try {
+    const styledVariantsRepo = require("../catalogue/styled_variants.repo");
+    const prices = await styledVariantsRepo.salePricesByIds({
+      brand: business,
+      ids: [it.styled_variant_id],
+    });
+    const p = prices.get(it.styled_variant_id);
+    if (!p || p.effective === null || p.presale_effective === null) return null;
+    const snap = Number(it.price_ngn);
+    const pre = Number(p.presale_effective);
+    const now = Number(p.effective);
+    if (Number.isFinite(snap) && snap === pre && now < pre) return String(p.effective);
+  } catch {
+    // Pricing lookups never break a link — the snapshot stands.
+  }
+  return null;
+}
+
 async function resolveStyledItem(business, it) {
   const styledRepo = require("../catalogue/styled.repo");
   const styled = await styledRepo.getById({ brand: business, id: it.styled_id });
@@ -298,6 +327,7 @@ async function resolveStyledItem(business, it) {
   // The physical stock line is still the base variant above; the styled variant
   // sets the PRICE (it.price_ngn, snapshotted at pick time) and the spec label
   // shown to the customer + recorded on the order note for fulfilment.
+  const salePrice = await saleAdjustedSnapshot(business, it);
   const spec = it.spec || null;
   const note = [it.note, spec].filter(Boolean).join(" — ") || null;
   return {
@@ -307,7 +337,7 @@ async function resolveStyledItem(business, it) {
     product_code: styled.styled_code,
     image_url: styled.primary_image_url || null,
     qty: it.qty,
-    price_ngn: it.price_ngn || String(styled.retail_price_ngn ?? ""),
+    price_ngn: salePrice || it.price_ngn || String(styled.retail_price_ngn ?? ""),
     note,
     spec,
     styled_variant_id: it.styled_variant_id || null,

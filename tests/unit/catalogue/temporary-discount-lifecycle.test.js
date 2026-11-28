@@ -1,214 +1,316 @@
 "use strict";
 
 /**
- * Temporary discount — lifecycle: apply, revert at period end, undo early.
+ * Temporary discount — the LIFECYCLE of a sale: apply now or schedule, start
+ * on the day, end on the day (or early), move the end, and the races between
+ * the sweep, the lazy status read and a manual Undo.
  *
- * The promise to the owner is "it puts the prices back by itself". These tests
- * pin the three things that make that safe to believe:
- *
- *   1. Apply snapshots BEFORE it writes, and records the run in one transaction.
- *   2. Reverting restores the SNAPSHOT — it never recomputes from a rate, so a
- *      hand-edited price survives a sale.
- *   3. The cron, a lazy read-path revert and a manual Undo can race, and the
- *      prices are still restored exactly once (the status='active' claim).
+ * The repo is an in-memory fake so these tests pin the service's decisions
+ * (which writes happen, in which order, exactly once); the SQL itself is
+ * proved against real PostgreSQL in temporary-discount-db.test.js.
  */
 
-const mockApplied = [];
-const mockRestored = [];
-const mockClosed = [];
+const mockState = {
+  runs: [],
+  writes: [],
+  restores: [],
+  legacyRestores: [],
+  closeShouldFail: false,
+};
 
-let mockActiveRow = null;
-let mockDueRows = [];
-let mockClaimSucceeds = true;
+jest.mock("../../../src/config/database", () => ({
+  ex: jest.fn(() => async () => ({ rows: [] })),
+  query: jest.fn(async () => ({ rows: [] })),
+  transaction: jest.fn(async (fn) => fn({ id: "client" })),
+}));
+jest.mock("../../../src/modules/catalogue/catalogue.events", () => ({ emit: jest.fn() }));
+jest.mock("../../../src/middleware/audit", () => ({ audit: jest.fn() }));
 
-jest.mock("../../../src/config/database", () => {
-  const client = { query: jest.fn() };
+jest.mock("../../../src/modules/catalogue/temporary-discount.repo", () => {
+  const { SECTIONS, SECTION_BY_KEY } = jest.requireActual(
+    "../../../src/modules/catalogue/temporary-discount.sql",
+  );
+  const find = (id) => mockState.runs.find((r) => r.discount_id === id) || null;
+  const open = () => mockState.runs.find((r) => ["scheduled", "active"].includes(r.status)) || null;
   return {
-    ex: jest.fn(() => async () => ({ rows: [] })),
-    query: jest.fn(async () => ({ rows: [] })),
-    transaction: jest.fn(async (fn) => fn(client)),
+    SECTIONS,
+    SECTION_BY_KEY,
+    loadSection: jest.fn(async ({ def }) =>
+      def.key === "styled"
+        ? [{ pk: "s1", retail_price_ngn: "388000", retail_price_usd: "249.99", compare_at_price_ngn: null, compare_at_price_usd: null }]
+        : def.key === "bundles"
+          ? [{ pk: "b1", bundle_price_ngn: "700000", bundle_price_usd: "500" }]
+          : [],
+    ),
+    sectionCounts: jest.fn(async () => ({ total: 2 })),
+    sampleStyled: jest.fn(async () => [
+      { pk: "s1", name: "Boss Chick", retail_price_ngn: "388000", retail_price_usd: "249.99" },
+    ]),
+    bundleCounts: jest.fn(async () => ({ fixed: 1, item_priced: 2 })),
+    insertItems: jest.fn(async ({ section, items }) => {
+      mockState.writes.push({ section, items });
+      return items.length;
+    }),
+    writeSection: jest.fn(async () => 1),
+    restoreRun: jest.fn(async ({ discount_id }) => {
+      mockState.restores.push(discount_id);
+      return { restored: 3, kept_edits: 1 };
+    }),
+    restoreSnapshot: jest.fn(async ({ snapshot }) => {
+      mockState.legacyRestores.push(snapshot);
+      return 2;
+    }),
+    insertRun: jest.fn(async (a) => {
+      const row = {
+        discount_id: `run-${mockState.runs.length + 1}`,
+        status: a.status,
+        snapshot_version: 2,
+        discount_type: a.type,
+        value: a.value,
+        rounding: a.rounding,
+        period_start: a.period_start,
+        period_end: a.period_end,
+        bundle_mode: a.bundle_mode,
+        bundle_discount_type: a.bundle_discount_type,
+        bundle_value: a.bundle_value,
+        applied_at: "2026-11-28T10:00:00Z",
+      };
+      mockState.runs.push(row);
+      return { discount_id: row.discount_id, applied_at: row.applied_at };
+    }),
+    markStarted: jest.fn(async ({ discount_id, rows_changed }) => {
+      const r = find(discount_id);
+      r.status = "active";
+      r.rows_changed = rows_changed;
+      return true;
+    }),
+    openRun: jest.fn(async () => open()),
+    dueToEnd: jest.fn(async ({ now }) =>
+      mockState.runs.filter((r) => r.status === "active" && new Date(r.period_end) <= now),
+    ),
+    dueToStart: jest.fn(async ({ now }) =>
+      mockState.runs.filter((r) => r.status === "scheduled" && new Date(r.period_start) <= now),
+    ),
+    loadRun: jest.fn(async ({ discount_id }) => find(discount_id)),
+    recentRuns: jest.fn(async () => mockState.runs.slice().reverse()),
+    closeRun: jest.fn(async ({ discount_id, from, status, reason }) => {
+      const r = find(discount_id);
+      if (mockState.closeShouldFail || !r || !from.includes(r.status)) return false;
+      r.status = status;
+      r.revert_reason = reason;
+      return true;
+    }),
+    setPeriodEnd: jest.fn(async ({ discount_id, period_end }) => {
+      const r = find(discount_id);
+      r.period_end = period_end;
+      return { discount_id, period_end };
+    }),
+    configuredFx: jest.fn(async () => 1300),
   };
 });
 
-jest.mock("../../../src/modules/catalogue/catalogue.events", () => ({
-  emit: jest.fn(),
-}));
-
-jest.mock("../../../src/middleware/audit", () => ({ audit: jest.fn() }));
-
-jest.mock("../../../src/modules/catalogue/temporary-discount.repo", () => ({
-  TABLES: [],
-  activeRun: jest.fn(async () => mockActiveRow),
-  dueRuns: jest.fn(async () => mockDueRows),
-  configuredFx: jest.fn(async () => 1650),
-  applyAll: jest.fn(async ({ type, value }) => {
-    mockApplied.push({ type, value });
-    return {
-      snapshot: [{ key: "styled", table: "styled_products", rows: [] }],
-      counts: { styled: 2, total: 2 },
-      rows_changed: 2,
-    };
-  }),
-  insertRun: jest.fn(async (args) => {
-    mockActiveRow = {
-      discount_id: args.discount_id || "disc-1",
-      discount_type: args.type,
-      value: args.value,
-      rounding: args.rounding,
-      fx_rate: args.fx,
-      styled_ids: args.styledIds,
-      period_start: args.period_start,
-      period_end: args.period_end,
-      rows_changed: args.rows_changed,
-      snapshot: args.snapshot,
-      counts: args.counts,
-      status: "active",
-      applied_at: "2026-11-08T10:00:00Z",
-    };
-    return { discount_id: "disc-1", applied_at: mockActiveRow.applied_at };
-  }),
-  loadRun: jest.fn(async () => mockActiveRow),
-  recentRuns: jest.fn(async () => (mockActiveRow ? [mockActiveRow] : [])),
-  counts: jest.fn(async () => ({ styled: 2, total: 2 })),
-  closeRun: jest.fn(async ({ status, reason }) => {
-    if (!mockClaimSucceeds) return false;
-    mockClosed.push({ status, reason });
-    mockActiveRow = null;
-    return true;
-  }),
-  restoreSnapshot: jest.fn(async ({ snapshot }) => {
-    mockRestored.push(snapshot);
-    return 2;
-  }),
-}));
-
 const service = require("../../../src/modules/catalogue/temporary-discount.service");
+const events = require("../../../src/modules/catalogue/catalogue.events");
 
-const USER = { user_id: "user-1", email: "owner@pixiegirl.test" };
-
-const validInput = {
+const iso = (msFromNow) => new Date(Date.now() + msFromNow).toISOString();
+const DAY = 864e5;
+const sale = (over = {}) => ({
   brand: "pixiegirl",
-  user: USER,
-  discount_type: "percentage",
-  value: 10,
+  user: { user_id: "u1" },
+  discount_type: "amount",
+  value: 20000,
   rounding: "exact",
-  period_start: "2026-11-01T00:00:00Z",
-  period_end: "2026-11-30T23:59:59Z",
+  period_start: iso(-60e3),
+  period_end: iso(10 * DAY),
+  bundle_mode: "none",
   confirm: true,
-};
+  ...over,
+});
 
 beforeEach(() => {
-  mockApplied.length = 0;
-  mockRestored.length = 0;
-  mockClosed.length = 0;
-  mockActiveRow = null;
-  mockDueRows = [];
-  mockClaimSucceeds = true;
+  mockState.runs = [];
+  mockState.writes = [];
+  mockState.restores = [];
+  mockState.legacyRestores = [];
+  mockState.closeShouldFail = false;
+  jest.clearAllMocks();
 });
 
 describe("apply", () => {
-  test("snapshots the prices and records the run", async () => {
-    const out = await service.apply(validInput);
-    expect(mockApplied).toEqual([{ type: "percentage", value: 10 }]);
-    expect(out.status).toBe("active"); // the run is live now
-    expect(out.rows_changed).toBe(2);
-    expect(out.fx_rate).toBe(1650);
+  test("a start date today goes live now: plan → items → shelf, in one transaction", async () => {
+    const out = await service.apply(sale());
+    expect(out.status).toBe("active");
+    const sections = mockState.writes.map((w) => w.section);
+    expect(sections).toEqual(["styled"]); // bundle block 'none' → bundles untouched
+    const styled = mockState.writes[0].items;
+    expect(styled.find((i) => i.col === "retail_price_ngn").after).toBe("368000.00");
+    expect(styled.find((i) => i.col === "compare_at_price_ngn").after).toBe("388000.00");
+    expect(events.emit).toHaveBeenCalledWith("temporary_discount.applied", expect.any(Object));
   });
 
-  test("refuses without the server-side confirmation flag", async () => {
-    await expect(
-      service.apply({ ...validInput, confirm: false }),
-    ).rejects.toMatchObject({ code: "CONFIRMATION_REQUIRED" });
-    expect(mockApplied).toHaveLength(0);
+  test("bundle block 'same' writes the fixed bundle's own price, once", async () => {
+    await service.apply(sale({ bundle_mode: "same" }));
+    const b = mockState.writes.find((w) => w.section === "bundles");
+    expect(b.items.find((i) => i.col === "bundle_price_ngn").after).toBe("680000.00");
   });
 
-  test("refuses while another discount is live — one sale at a time", async () => {
-    mockActiveRow = { discount_id: "other", status: "active" };
-    await expect(service.apply(validInput)).rejects.toMatchObject({
-      code: "DISCOUNT_ALREADY_ACTIVE",
+  test("a start date in the future is SCHEDULED — nothing changes until the day", async () => {
+    const out = await service.apply(sale({ period_start: iso(2 * DAY) }));
+    expect(out.status).toBe("scheduled");
+    expect(mockState.writes).toEqual([]);
+    expect(events.emit).toHaveBeenCalledWith("temporary_discount.scheduled", expect.any(Object));
+  });
+
+  test("refused while another sale is open (live or scheduled)", async () => {
+    await service.apply(sale({ period_start: iso(2 * DAY) }));
+    await expect(service.apply(sale())).rejects.toMatchObject({ code: "DISCOUNT_ALREADY_ACTIVE" });
+  });
+
+  test("refused without the confirmation", async () => {
+    await expect(service.apply(sale({ confirm: false }))).rejects.toMatchObject({
+      code: "CONFIRMATION_REQUIRED",
     });
-    expect(mockApplied).toHaveLength(0);
   });
 });
 
-describe("revert at period end", () => {
-  test("restores the SNAPSHOT, not a recomputed rate", async () => {
-    await service.apply(validInput);
-    const snapshot = mockActiveRow.snapshot;
-
-    mockDueRows = [{ discount_id: "disc-1", period_end: "2026-11-30T23:59:59Z" }];
-    const reverted = await service.revertExpired({ brand: "pixiegirl" });
-
-    expect(reverted).toHaveLength(1);
-    expect(reverted[0].rows_restored).toBe(2);
-    // The exact snapshot that was taken at apply time is what came back.
-    expect(mockRestored[0]).toBe(snapshot);
-    expect(mockClosed).toEqual([{ status: "ended", reason: "expired" }]);
+describe("the sweep", () => {
+  test("starts a scheduled sale whose day has arrived", async () => {
+    await service.apply(sale({ period_start: iso(2 * DAY) }));
+    const started = await service.startDue({ brand: "pixiegirl", now: new Date(Date.now() + 3 * DAY) });
+    expect(started).toHaveLength(1);
+    expect(mockState.runs[0].status).toBe("active");
+    expect(mockState.writes.length).toBeGreaterThan(0);
+    expect(events.emit).toHaveBeenCalledWith("temporary_discount.started", expect.any(Object));
   });
 
-  test("a losing racer restores nothing — prices come back exactly once", async () => {
-    await service.apply(validInput);
-    mockDueRows = [{ discount_id: "disc-1", period_end: "2026-11-30T23:59:59Z" }];
-    // Someone else (manual Undo / a lazy revert) already claimed the row.
-    mockClaimSucceeds = false;
-
-    const reverted = await service.revertExpired({ brand: "pixiegirl" });
-    expect(reverted).toHaveLength(0);
-    expect(mockRestored).toHaveLength(0);
+  test("never applies a sale whose whole window passed while nothing ran", async () => {
+    await service.apply(sale({ period_start: iso(2 * DAY), period_end: iso(3 * DAY) }));
+    const started = await service.startDue({ brand: "pixiegirl", now: new Date(Date.now() + 4 * DAY) });
+    expect(started).toEqual([]);
+    expect(mockState.writes).toEqual([]);
+    expect(mockState.runs[0].status).toBe("ended");
   });
 
-  test("nothing due means nothing is touched", async () => {
-    await service.apply(validInput);
-    mockDueRows = [];
-    expect(await service.revertExpired({ brand: "pixiegirl" })).toHaveLength(0);
-    expect(mockRestored).toHaveLength(0);
+  test("ends a live sale at period end: edit-safe restore, exactly once", async () => {
+    await service.apply(sale({ period_end: iso(DAY) }));
+    const later = new Date(Date.now() + 2 * DAY);
+    // In PostgreSQL the run's row lock (loadRun FOR UPDATE) serialises racers,
+    // so the second sweep only gets in after the first committed — and then
+    // finds nothing left to end.
+    const a = await service.revertExpired({ brand: "pixiegirl", now: later });
+    const b = await service.revertExpired({ brand: "pixiegirl", now: later });
+    expect(a).toHaveLength(1);
+    expect(b).toHaveLength(0);
+    expect(mockState.restores).toHaveLength(1);
+    expect(mockState.runs[0].status).toBe("ended");
+    expect(a[0].kept_edits).toBe(1);
+  });
+
+  test("a legacy (USD-only) run ends from its JSON snapshot", async () => {
+    mockState.runs.push({
+      discount_id: "legacy",
+      status: "active",
+      snapshot_version: 1,
+      period_end: iso(-1000),
+      snapshot: [{ key: "styled" }],
+      discount_type: "percentage",
+      value: 10,
+    });
+    const ended = await service.revertExpired({ brand: "pixiegirl" });
+    expect(ended).toHaveLength(1);
+    expect(mockState.legacyRestores).toEqual([[{ key: "styled" }]]);
+    expect(mockState.restores).toEqual([]);
+  });
+
+  test("a failed claim leaves the run live for the next sweep (no half restore)", async () => {
+    await service.apply(sale({ period_end: iso(DAY) }));
+    mockState.closeShouldFail = true;
+    const ended = await service.revertExpired({ brand: "pixiegirl", now: new Date(Date.now() + 2 * DAY) });
+    expect(ended).toEqual([]);
+    expect(mockState.runs[0].status).toBe("active");
+  });
+
+  test("sweepAllBrands restores what ended BEFORE it plans what starts", async () => {
+    // Back-to-back windows: the new sale must plan against the restored shelf.
+    const repo = require("../../../src/modules/catalogue/temporary-discount.repo");
+    mockState.runs.push(
+      { discount_id: "ending", status: "active", snapshot_version: 2, period_end: iso(-1000), discount_type: "amount", value: 20000 },
+      {
+        discount_id: "starting",
+        status: "scheduled",
+        snapshot_version: 2,
+        period_start: iso(-1000),
+        period_end: iso(DAY),
+        discount_type: "percentage",
+        value: 10,
+        rounding: "exact",
+        bundle_mode: "none",
+      },
+    );
+    const out = await service.sweepAllBrands({ now: new Date() });
+    expect(out[0].ended.map((e) => e.discount_id)).toEqual(["ending"]);
+    expect(out[0].started.map((e) => e.discount_id)).toEqual(["starting"]);
+    expect(repo.restoreRun.mock.invocationCallOrder[0]).toBeLessThan(
+      repo.insertItems.mock.invocationCallOrder[0],
+    );
   });
 });
 
-describe("undo", () => {
-  test("ends the live discount early and restores the prices", async () => {
-    await service.apply(validInput);
-    const out = await service.undo({ brand: "pixiegirl", user: USER });
-
-    expect(out.status).toBe("undone");
-    expect(out.rows_restored).toBe(2);
-    expect(mockClosed).toEqual([{ status: "undone", reason: "manual" }]);
+describe("undo + extend", () => {
+  test("undo of a SCHEDULED sale just cancels it (nothing was ever changed)", async () => {
+    await service.apply(sale({ period_start: iso(2 * DAY) }));
+    const out = await service.undo({ brand: "pixiegirl", user: { user_id: "u1" } });
+    expect(out.was).toBe("scheduled");
+    expect(mockState.restores).toEqual([]);
+    expect(mockState.runs[0].status).toBe("undone");
   });
 
-  test("refuses when nothing is running", async () => {
-    await expect(
-      service.undo({ brand: "pixiegirl", user: USER }),
-    ).rejects.toMatchObject({ code: "NO_ACTIVE_DISCOUNT" });
+  test("undo of a LIVE sale restores (edit-safe) and closes it", async () => {
+    await service.apply(sale());
+    const out = await service.undo({ brand: "pixiegirl", user: { user_id: "u1" } });
+    expect(out.was).toBe("active");
+    expect(out.kept_edits).toBe(1);
+    expect(mockState.restores).toHaveLength(1);
   });
 
-  test("refuses a stale discount id — a stale modal can't end a newer sale", async () => {
-    await service.apply(validInput);
+  test("undo naming a different sale is refused (stale modal)", async () => {
+    await service.apply(sale());
     await expect(
-      service.undo({
-        brand: "pixiegirl",
-        user: USER,
-        discount_id: "some-older-discount",
-      }),
+      service.undo({ brand: "pixiegirl", discount_id: "someone-else" }),
     ).rejects.toMatchObject({ code: "DISCOUNT_CHANGED" });
-    expect(mockRestored).toHaveLength(0);
+  });
+
+  test("extend moves the end; refuses a past end or one before the start", async () => {
+    await service.apply(sale());
+    const newEnd = iso(20 * DAY);
+    const out = await service.extend({ brand: "pixiegirl", period_end: newEnd });
+    expect(mockState.runs[0].period_end).toBe(newEnd);
+    expect(out).toBeTruthy();
+    await expect(service.extend({ brand: "pixiegirl", period_end: iso(-DAY) })).rejects.toMatchObject({
+      code: "PERIOD_IN_PAST",
+    });
+    await service.undo({ brand: "pixiegirl" });
+    await service.apply(sale({ period_start: iso(5 * DAY), period_end: iso(9 * DAY) }));
+    await expect(service.extend({ brand: "pixiegirl", period_end: iso(4 * DAY) })).rejects.toMatchObject({
+      code: "PERIOD_INVALID",
+    });
+  });
+
+  test("nothing open → undo / extend explain themselves", async () => {
+    await expect(service.undo({ brand: "pixiegirl" })).rejects.toMatchObject({ code: "NO_ACTIVE_DISCOUNT" });
+    await expect(service.extend({ brand: "pixiegirl", period_end: iso(DAY) })).rejects.toMatchObject({
+      code: "NO_ACTIVE_DISCOUNT",
+    });
   });
 });
 
-describe("status", () => {
-  test("reports the live discount and the FX rate it derives from", async () => {
-    await service.apply(validInput);
-    const status = await service.getStatus({ brand: "pixiegirl" });
-    expect(status.fx_rate).toBe(1650);
-    expect(status.active.discount_id).toBe("disc-1");
-    expect(status.active.value).toBe(10);
-  });
-
-  test("reverts a closed window before reporting, so 'active' is never stale", async () => {
-    await service.apply(validInput);
-    mockDueRows = [{ discount_id: "disc-1", period_end: "2026-11-30T23:59:59Z" }];
-
-    const status = await service.getStatus({ brand: "pixiegirl" });
-    expect(status.active).toBeNull();
-    expect(mockRestored).toHaveLength(1);
+describe("preview", () => {
+  test("built by the apply's planner: counts, sample before → after (₦ and $), bundles", async () => {
+    const p = await service.preview({ brand: "pixiegirl", discount_type: "amount", value: 20000, rounding: "exact", bundle_mode: "none" });
+    expect(p.counts.styled).toBe(1);
+    expect(p.counts.bundles).toBe(0);
+    expect(p.sample[0]).toMatchObject({ ngn: 388000, new_ngn: 368000, current_usd: 249.99, new_usd: 237.1 });
+    expect(p.bundles).toEqual({ fixed: 1, item_priced: 2 });
+    expect(mockState.writes).toEqual([]);
   });
 });

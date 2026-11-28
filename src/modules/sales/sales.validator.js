@@ -19,6 +19,9 @@ const lineInput = z
     line_kind: z.enum(["product", "styled", "bundle", "service"]).optional(),
     service_offering_id: z.string().uuid().optional(),
     styled_id: z.string().uuid().optional(),
+    // The styled colour×size variant the line was priced from — lets the order
+    // record its pre-sale price while a sale runs (never changes the charge).
+    styled_variant_id: z.string().uuid().optional(),
     // Snapshot overrides (e.g. a styled-product checkout line).
     product_name_snapshot: z.string().max(300).optional(),
     variant_label_snapshot: z.string().max(300).optional(),

@@ -67,6 +67,10 @@ const ORDER = [
   "referral_code_used",
   // Specific Instructions (Q1=A order-level, Q3=A checkbox, Q5=A internal only)
   "specific_instructions",
+  // Temporary discount (sale) record — 000103: the sale the order was placed
+  // under and what it saved the customer (Sales → Sale Events).
+  "temporary_discount_id",
+  "sale_savings_ngn",
 ];
 const LINE = [
   "order_id",
@@ -89,6 +93,9 @@ const LINE = [
   "line_kind",
   "service_offering_id",
   "styled_id",
+  // Temporary discount (sale) record — 000103.
+  "presale_unit_price_ngn",
+  "bundle_offer_id",
 ];
 const DISC = [
   "order_id",

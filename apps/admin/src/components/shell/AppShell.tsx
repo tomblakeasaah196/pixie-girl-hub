@@ -27,6 +27,7 @@ import { PwaInstallBanner } from "./PwaInstallBanner";
 import { PwaUpdateBanner } from "./PwaUpdateBanner";
 import { OfflineIndicator } from "./OfflineIndicator";
 import { EmailActivationBanner } from "./EmailActivationBanner";
+import { SaleLiveBanner } from "./SaleLiveBanner";
 
 // Global overlays that are mounted on every screen but closed at startup.
 // Lazy so their (heavy) dependency trees — the tiptap editor behind the chat
@@ -149,6 +150,7 @@ export function AppShell() {
             <PwaInstallBanner />
             <IosInstallHint />
             <EmailActivationBanner />
+            <SaleLiveBanner />
             <BreadcrumbStrip />
           </>
         )}

@@ -43,6 +43,10 @@ export interface ProductCard {
   cover_image_url?: string | null;
   effective_price_ngn?: string | number | null;
   effective_price_usd?: string | number | null;
+  /** The from-price before a live sale (Temporary discount) — equal to the
+   *  effective price when no sale is running. See wasPriceFor. */
+  was_price_ngn?: string | number | null;
+  was_price_usd?: string | number | null;
   availability?: Availability | null;
 }
 
@@ -57,6 +61,9 @@ export interface VariantOption {
   lace_label?: string | null;
   effective_price_ngn: number;
   effective_price_usd?: number | null;
+  /** This variant's price before a live sale (equal to it otherwise). */
+  was_price_ngn?: number | null;
+  was_price_usd?: number | null;
   is_default?: boolean;
 }
 
@@ -69,6 +76,9 @@ export interface ProductDetail {
   availability?: Availability | null;
   retail_price_ngn?: string | number | null;
   retail_price_usd?: string | number | null;
+  /** The unstyled (anchor) price before a live sale (equal to it otherwise). */
+  was_retail_price_ngn?: string | number | null;
+  was_retail_price_usd?: string | number | null;
   cover_image_url?: string | null;
   gallery: {
     url: string;
@@ -169,6 +179,8 @@ export interface Quote {
     /** True when this line's Care & Accessories SKU is no longer sellable
      *  (unpublished/trashed/unpriced) — the checkout must refuse it. */
     unavailable?: boolean;
+    /** Live sale: this line's unit price before the sale (only when lower now). */
+    was_unit_price_ngn?: string;
   }[];
   subtotal_ngn: string;
   discount_ngn?: string;
@@ -198,7 +210,25 @@ export interface Quote {
   goods_total_display?: string | null;
   fx_rate_used?: number | null;
   applied_coupon_code?: string | null;
+  /** Live sale (Temporary discount): what this bag saves vs pre-sale prices
+   *  ("0.00" when no sale), and the same in dollars for a USD bag. */
+  sale_savings_ngn?: string;
+  sale_savings_display?: string | null;
 }
+
+/** The live site-wide sale (Catalogue → Temporary discount). */
+export type LiveSale =
+  | { active: false }
+  | {
+      active: true;
+      discount_type: "percentage" | "amount";
+      /** Percent off, or ₦ off each item. */
+      value: number;
+      starts_at: string;
+      ends_at: string;
+      /** How bundles are reduced (null = bundles keep their normal price). */
+      bundles: { discount_type: "percentage" | "amount"; value: number } | null;
+    };
 
 const SF = "/api/public/storefront";
 
@@ -238,6 +268,8 @@ export const getCollection = (slug: string, ctx?: ApiContext) =>
     `${SF}/collections/${slug}`,
     ctx,
   );
+/** The live site-wide sale for the banner, countdown and card badges. */
+export const getLiveSale = (ctx?: ApiContext) => api.get<LiveSale>(`${SF}/sale`, ctx);
 export const getBundles = (ctx?: ApiContext) =>
   api.get<
     {
@@ -708,6 +740,73 @@ export function priceFor(
   if (ngn != null && Number.isFinite(ngn) && rateToNgn("USD") != null)
     return formatFromNgn(ngn, "USD");
   return ngn != null && Number.isFinite(ngn) ? formatFromNgn(ngn, "NGN") : "-";
+}
+
+/**
+ * The pre-sale ("was") price of a card/variant in the display currency, or
+ * null when the item isn't on sale (was ≤ now). Same currency rules as
+ * priceFor, applied to the was_* fields.
+ */
+export function wasPriceFor(
+  card: {
+    effective_price_ngn?: string | number | null;
+    effective_price_usd?: string | number | null;
+    was_price_ngn?: string | number | null;
+    was_price_usd?: string | number | null;
+  },
+  currency: Currency,
+): string | null {
+  const saving = saleSavingOf(card, currency);
+  if (saving == null) return null;
+  return priceFor(
+    { effective_price_ngn: card.was_price_ngn, effective_price_usd: card.was_price_usd },
+    currency,
+  );
+}
+
+/**
+ * How much a card/variant saves in the display currency, as a formatted
+ * string ("₦20,000" / "$15.38"), or null when it isn't on sale.
+ */
+export function saleSavingFor(
+  card: Parameters<typeof wasPriceFor>[0],
+  currency: Currency,
+): string | null {
+  const saving = saleSavingOf(card, currency);
+  if (saving == null) return null;
+  return saving.currency === "USD"
+    ? formatCurrency(saving.amount, "USD")
+    : formatFromNgn(saving.amount, currency);
+}
+
+function saleSavingOf(
+  card: Parameters<typeof wasPriceFor>[0],
+  currency: Currency,
+): { amount: number; currency: "USD" | "NGN" } | null {
+  const toNum = (x: unknown) => (x == null || x === "" ? null : Number(x));
+  const nowNgn = toNum(card.effective_price_ngn);
+  const wasNgn = toNum(card.was_price_ngn);
+  if (nowNgn == null || wasNgn == null || !(wasNgn > nowNgn)) return null;
+  if (currency !== "NGN") {
+    const nowUsd = toNum(card.effective_price_usd);
+    const wasUsd = toNum(card.was_price_usd);
+    if (nowUsd != null && wasUsd != null && wasUsd > nowUsd && nowUsd > 0)
+      return { amount: Math.round((wasUsd - nowUsd) * 100) / 100, currency: "USD" };
+  }
+  return { amount: wasNgn - nowNgn, currency: "NGN" };
+}
+
+/** The corner badge for an item on sale: "−10%" for a percentage sale, the
+ *  item's own saving ("−₦20,000") for a ₦-amount sale; null when not on sale. */
+export function saleBadgeFor(
+  sale: LiveSale | null | undefined,
+  card: Parameters<typeof wasPriceFor>[0],
+  currency: Currency,
+): string | null {
+  if (!sale || !sale.active) return null;
+  const saving = saleSavingFor(card, currency);
+  if (!saving) return null;
+  return sale.discount_type === "percentage" ? `−${sale.value}%` : `−${saving}`;
 }
 
 /** Format an amount ALREADY denominated in `currency` (e.g. a server-provided

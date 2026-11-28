@@ -11,6 +11,7 @@ const v = require("./sales.validator");
 const dr = require("./delivery-review.controller");
 const vSettings = require("./payment-settings.validator");
 const timelineController = require("./timeline.controller");
+const saleEvents = require("./sale-events.controller");
 const { requirePermission } = require("../../middleware/rbac");
 const paymentProofs = require("../../shared/documents/payment-proof.service");
 // `order.stock_shortfall` is an in-process event and markPaid runs HERE (API
@@ -62,6 +63,19 @@ router.get("/orders/status-automations", can("view"), c.getStatusAutomations);
 // dead-order balances that are deliberately NOT receivables. Also declared
 // before "/orders/:id".
 router.get("/orders/collections-summary", can("view"), c.getCollectionsSummary);
+// Sale Events: how each site-wide sale (Catalogue → Temporary discount) did —
+// cards for every sale, and one sale's report (headline vs before, day by day,
+// top products + bundles). Read-only, sales:view.
+router.get("/sale-events", can("view"), saleEvents.list);
+router.get(
+  "/sale-events/:id",
+  can("view"),
+  (req, res, next) =>
+    /^[0-9a-f-]{36}$/i.test(req.params.id)
+      ? next()
+      : res.status(404).json({ error: { code: "NOT_FOUND", message: "Sale not found" } }),
+  saleEvents.report,
+);
 router.get("/orders/:id", can("view"), c.getById);
 // The order's Stylist Studio job — order-scoped, gated by sales.view (NOT the
 // service_jobs module's stylist own-scope), so seeing the order is enough to

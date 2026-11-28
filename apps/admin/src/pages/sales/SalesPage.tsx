@@ -13,6 +13,7 @@ import {
   Landmark,
   CalendarClock,
   PackageSearch,
+  Percent,
 } from "lucide-react";
 import { cn } from "@/lib/cn";
 import { Button, KpiTile } from "@/components/ui/primitives";
@@ -34,6 +35,7 @@ import { DeliveryReviewView } from "./DeliveryReviewView";
 import { useCareAvailability } from "@/lib/care-accessories";
 import { PosReconciliationView } from "./PosReconciliationView";
 import { PaymentSettingsView } from "./PaymentSettingsView";
+import { SaleEventsView } from "./SaleEventsView";
 import { SalesReportExportModal } from "./SalesReportExportModal";
 
 type SalesTab =
@@ -44,7 +46,8 @@ type SalesTab =
   | "delivery-pending"
   | "delivery-review"
   | "pos-reconciliation"
-  | "payments";
+  | "payments"
+  | "sale-events";
 const TABS: { key: SalesTab; label: string; icon: typeof Zap }[] = [
   { key: "quick-sale", label: "Quick Sale", icon: Zap },
   { key: "orders", label: "Orders", icon: ShoppingBag },
@@ -55,6 +58,7 @@ const TABS: { key: SalesTab; label: string; icon: typeof Zap }[] = [
   { key: "delivery-review", label: "Delivery Fee Review", icon: PackageSearch },
   { key: "pos-reconciliation", label: "POS Reconciliation", icon: Landmark },
   { key: "payments", label: "Payments", icon: CreditCard },
+  { key: "sale-events", label: "Sale Events", icon: Percent },
 ];
 
 export function SalesPage() {
@@ -205,6 +209,7 @@ export function SalesPage() {
       {tab === "delivery-review" && showReviews && <DeliveryReviewView />}
       {tab === "pos-reconciliation" && <PosReconciliationView />}
       {tab === "payments" && <PaymentSettingsView />}
+      {tab === "sale-events" && <SaleEventsView />}
     </div>
   );
 }

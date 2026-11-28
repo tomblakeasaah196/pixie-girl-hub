@@ -74,6 +74,30 @@ The pure reduction math lives in one place (`temporary-discount.math` `applyBund
 - Back-to-back sales: the sweep ends what is over **before** it starts what is due, so the new sale plans against restored prices.
 - **Legacy live sale at upgrade** (migration `000399`): a USD-only sale that is live when this ships has its **bundle** prices restored at once (owner decision), and its bundles section is removed from its snapshot so its own end cannot write them again. The rest of that sale ends normally from its JSON snapshot.
 
+## What customers and staff see (PR 2)
+
+- **Website** (`apps/storefront`):
+  - `GET /api/public/storefront/sale` returns the live sale, public-safe: the reduction, when it ends and how bundles are treated (`storefront.service` `getLiveSale`).
+  - A **banner with a countdown** sits above the promo bar (`SaleBanner`) and disappears at the end.
+  - Product cards show the **was-price** struck through and a **−₦20,000 / −10% badge** (`was_price_ngn/usd` from `fromPriceLateral`'s pre-sale twins).
+  - The product page shows the was-price and **You save** for the picked variant (`was_price_*` on each variant, from `listVariants`' `presale_effective_*`).
+  - The bag and checkout show **You save (sale)**: the quote's `was_unit_price_ngn` per line and `sale_savings_ngn` / `sale_savings_display`, display only.
+- **Hub staff banner** (`SaleLiveBanner`, from `GET /catalogue/temporary-discount/live`, any signed-in staff): what is off, the bundles rule and the end, on every page.
+- **Owner alerts** (`temporary-discount.alerts`) go to the executives plus whoever set the sale up:
+  - when it starts;
+  - 24 hours before it ends (claimed once per end date through `ending_soon_notified_for`, so extending re-arms it);
+  - when it ends, with the results (cash collected, orders, savings, cash vs the days before).
+- **Sales → Sale Events** (`sale-events.*`): cards for every sale, and one sale's report.
+  - The report has headline numbers vs the same number of days just before the sale, a day-by-day series (with the before-period aligned by day) and top products and bundles.
+  - Cash collected follows the house rule: captured/authorised payments on the sale's live orders.
+  - The sale's orders are the ones stamped with its `temporary_discount_id`. A legacy USD-only run falls back to its window.
+- **Customer announcement** (`temporary-discount.announce`):
+  - Praxis drafts `{subject, body}` as soon as a sale is set up: Gemini first, then DeepSeek, then a written template, so it is never empty. The feature is `sale_announcement_ai` (migration `000400`).
+  - The owner edits the draft in the modal and sends it once. Sending needs `email_campaigns:approve`.
+  - It becomes an Email Campaigns template and campaign to every **customer** with an email address. Consent rules apply: the `email_unsubscribed` tag and `preferred_channel = none` are skipped.
+  - The campaign pipeline adds the brand frame, the "Shop the sale" button and the unsubscribe link.
+  - The minute sweep sends it in batches of 1,000 until done (`announcement_status`). The columns are added by migration `000104` / `000400`.
+
 ## Tests
 
 - `tests/unit/catalogue/temporary-discount.test.js`: the math, the SQL helper guards, validation.
@@ -83,4 +107,6 @@ The pure reduction math lives in one place (`temporary-discount.math` `applyBund
   - the engine's own SQL end to end
   - the **real** `apply` / `undo` with every bundle read path
 - `tests/unit/sales/temporary-sale-bundles.test.js`: the order engine's bundle math and line records.
-- `tests/helpers/care-sales-pglite.node.cjs`: `createOrder` during a live sale records the pre-sale price, savings and the sale; after the sale, nothing.
+- `tests/helpers/care-sales-pglite.node.cjs`: `createOrder` during a live sale records the pre-sale price, savings and the sale; the bag shows the saving and the public sale feed is live; after the sale, nothing.
+- `tests/helpers/sale-events-pglite.node.cjs`: the Sale Events money SQL (cash vs order value, cancelled excluded, day alignment, top products and bundles) and the 24-hour nudge's once-per-end claim.
+- `tests/unit/catalogue/temporary-discount-announce.test.js`: the draft fallback chain, HTML escaping, the once-only send and the owner alerts.

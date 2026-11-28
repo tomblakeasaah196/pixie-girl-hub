@@ -18,6 +18,7 @@ import {
 } from "lucide-react";
 import { useCartCount, useCurrency, openCart, openHelp } from "@/lib/useStore";
 import { PromoBar } from "./PromoBar";
+import { SaleBanner } from "./SaleBanner";
 import { BrandLogo } from "./BrandLogo";
 import { useNavigation, useBranding, useToolbar, useSiteChrome, type NavItem } from "@/lib/site-config";
 import { waDigits } from "@/lib/toolbar";
@@ -193,6 +194,8 @@ export function SiteHeader() {
         className="fixed top-0 inset-x-0 z-50"
       >
         <div className="bg-ink/40 backdrop-blur-xl border-b border-taupe/15">
+          {/* Live site-wide sale + countdown (renders nothing otherwise). */}
+          <SaleBanner />
           <PromoBar />
           <div
             className={`mx-auto max-w-[1400px] px-4 sm:px-6 lg:px-10 grid grid-cols-[1fr_auto_1fr] items-center gap-4 transition-[height] duration-300 ${

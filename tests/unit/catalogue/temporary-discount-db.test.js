@@ -36,3 +36,13 @@ test("temporary discount × bundles: real apply/undo + every bundle read path ag
   if (check.error || check.status !== 0)
     throw new Error(`${check.error?.message ?? ""}\n${check.stdout}\n${check.stderr}`);
 }, 120_000);
+
+test("Sale Events report money SQL + the 24-hour nudge against real PostgreSQL", () => {
+  const check = spawnSync(
+    process.execPath,
+    ["--test", path.resolve(__dirname, "../../helpers/sale-events-pglite.node.cjs")],
+    { encoding: "utf8", timeout: 90_000 },
+  );
+  if (check.error || check.status !== 0)
+    throw new Error(`${check.error?.message ?? ""}\n${check.stdout}\n${check.stderr}`);
+}, 120_000);

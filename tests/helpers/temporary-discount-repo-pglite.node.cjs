@@ -364,3 +364,35 @@ test("a legacy (v1) run still restores from its JSON snapshot", async () => {
   assert.equal(Number(s.retail_price_usd), 249.99);
   await pg.close();
 });
+
+test("website cards: the from-price and its pre-sale twin (fromPriceLateral) during a sale", async () => {
+  const pg = await fresh();
+  const client = clientOf(pg);
+  // The card lateral also filters on these flags.
+  await pg.exec(`
+    ALTER TABLE ${B}.styled_product_variants
+      ADD COLUMN is_deleted boolean NOT NULL DEFAULT false,
+      ADD COLUMN is_active boolean NOT NULL DEFAULT true;
+    ALTER TABLE ${B}.styled_product_colours ADD COLUMN is_active boolean NOT NULL DEFAULT true;
+  `);
+  const { fromPriceLateral } = require("../../src/modules/storefront/storefront.repo");
+  const card = async () =>
+    one(
+      pg,
+      `SELECT fp.from_price_ngn, fp.presale_from_price_ngn, fp.from_price_usd, fp.presale_from_price_usd
+         FROM ${B}.styled_products s ${fromPriceLateral(B)}
+        WHERE s.styled_id = $1`,
+      [S_WIG],
+    );
+  // No sale: the twin equals the price.
+  const before = await card();
+  assert.equal(Number(before.presale_from_price_ngn), Number(before.from_price_ngn));
+
+  await startSale(pg, client, { discount_type: "amount", value: 20000, rounding: "exact", bundle_mode: "none" });
+  const during = await card();
+  // Cheapest variant: anchor 368k + 10k + 25k + 5k = 408k (the override 430k is dearer).
+  assert.equal(Number(during.from_price_ngn), 408000);
+  assert.equal(Number(during.presale_from_price_ngn), 428000);
+  assert.ok(Number(during.presale_from_price_usd) > Number(during.from_price_usd));
+  await pg.close();
+});

@@ -225,8 +225,18 @@ chasing deliveries, matching stray in-store terminal payments, and payment setti
 **What's inside (tabs).** **Quick Sale** · **Orders** · **Pre-orders** ·
 **Quotations** · **Delivery Pending** · **Delivery Fee Review** (Pixie Girl, when
 Care & Accessories is on or orders are waiting) · **POS Reconciliation** ·
-**Payments**.
+**Payments** · **Sale Events**.
 **Common tasks.**
+- *How did our sale do? / How much did the ₦20,000-off sale bring in?* Sales →
+  **Sale Events** (`/sales?tab=sale-events`). Every site-wide sale (Catalogue →
+  Temporary discount) is a card — **Live**, **Scheduled**, **Ended** — with cash
+  collected, orders and what customers saved. **Open report** (or
+  `/sales?tab=sale-events&sale=<id>`) shows the headline numbers vs the same
+  number of days just before the sale (cash collected, orders, items sold,
+  average order, customers saved), a **Day by day** chart (switch **Cash
+  collected** / **Orders**, or **Table**), and **Top products** + **Top
+  bundles**. Cash collected is payments actually received on the sale's
+  orders (cancelled orders never count) — not order value.
 - *Ring up a fast sale?* Sales → **Quick Sale** tab (`/sales`). Fill the Quick
   Sale Form, add items, take payment. (This replaced the old POS.) If an item is
   out of stock it still sells — as a **pre-order** — and a toast confirms it went
@@ -1170,7 +1180,29 @@ Girl only, while switched on in Config) · **Categories** · **Collections** ·
 - *Do orders remember the sale?* Yes. An order placed during a sale records which
   sale it was, each line's pre-sale price, and how much the customer saved.
   Orders, invoices and pay links keep the price they were created at — a sale
-  starting or ending never reprices an existing order.
+  starting or ending never reprices an existing order. Results per sale:
+  Sales → **Sale Events**.
+- *Tell customers about a sale by email?* Right after you start or schedule a
+  sale, the Temporary discount window shows **Tell your customers?** with a
+  short, friendly email Praxis has already drafted (**Rewrite** for another
+  version). Edit the subject and message, then **Send to N customers** → **Yes,
+  send it**, or **Not now** (the **Tell your customers** button stays on the
+  open sale until it's sent). It goes once, to every customer with an email
+  address who hasn't unsubscribed, with the brand header, a **Shop the sale**
+  button and an unsubscribe link; it sends in batches within a few minutes and
+  shows in Marketing → Email campaigns. Sending needs Marketing (email
+  campaigns) **approve**. Drafting can be switched off in AI Control
+  (`sale_announcement_ai`) — you then get a ready-made draft instead.
+- *What do customers see on the website during a sale?* A banner above the
+  promo bar ("₦20,000 off everything · ends in 2d 04h 12m") that disappears by
+  itself at the end, the old price crossed out and a "−₦20,000" / "−10%" badge
+  on product cards, "You save ₦…" on the product page, and a **You save
+  (sale)** line in the bag and at checkout.
+- *How do staff know a sale is on?* While a sale is live, every Hub page shows a
+  banner at the top — what is off, how bundles are treated and when it ends —
+  so everyone quotes the sale price. The owner (CEO / owner / COO and whoever
+  set it up) gets a notification when it starts, 24 hours before it ends, and
+  when it ends (with the results).
 
 ### 4.9 Logistics
 **What it's for.** Getting orders to customers — the delivery queue, active

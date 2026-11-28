@@ -444,6 +444,22 @@ async function liveItemValues({ client, brand, keys }) {
   return { discount_id: discountId, values: out };
 }
 
+/**
+ * The live sale, as the PUBLIC website may see it (no ids of people, no
+ * counts): what is off, and until when. Legacy (USD-only) runs are not a
+ * customer-facing sale and are left out.
+ */
+async function publicLiveSale({ client, brand }) {
+  const { rows } = await runner(client)(
+    `SELECT discount_type, value, period_start, period_end, started_at,
+            bundle_mode, bundle_discount_type, bundle_value
+       FROM ${runsTable(brand)}
+      WHERE status = 'active' AND snapshot_version >= 2 AND period_end > now()
+      LIMIT 1`,
+  );
+  return rows[0] || null;
+}
+
 /** The live v2 run's id, or null — stamped on every order placed during it. */
 async function liveRunId({ client, brand }) {
   const { rows } = await runner(client)(
@@ -489,4 +505,5 @@ module.exports = {
   configuredFx,
   liveItemValues,
   liveRunId,
+  publicLiveSale,
 };

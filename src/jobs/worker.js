@@ -477,6 +477,7 @@ async function startWorkers() {
   require("../modules/sales/timeline.subscribers"); // order.paid → timeline event
   require("../modules/sales/receipt.subscribers"); // order.paid → archive receipt PDF
   require("../modules/sales/stock-shortfall.subscribers"); // paid order with nothing to draw → ops + Kaizen
+  require("../modules/catalogue/temporary-discount.alerts"); // sale started / ended → executives
   require("../modules/sales/payment-comms.subscribers"); // part-payment receipt + milestone → Comms Studio
   require("../modules/sales/overpayment.subscribers"); // order.overpaid → finance: refund or hold as credit
   require("../modules/sales/order-lifecycle-comms.subscribers"); // order.created → proforma invoice + placement email; order.paid → payment-confirmed email

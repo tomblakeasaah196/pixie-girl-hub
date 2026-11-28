@@ -94,6 +94,7 @@ function CheckoutPage() {
       summaryTitle: "Order summary",
       subtotalLabel: "Subtotal",
       discountLabel: "Discount",
+      saleSavingsLabel: "You save (sale)",
       taxLabel: "VAT (care products)",
       deliverySummaryLabel: "Delivery",
       deliveryFreeLabel: "Free",
@@ -407,6 +408,14 @@ function CheckoutPage() {
   const totalUsd = usdQuote ? n(usdQuote.goods_total_display) + deliveryUsd : null;
   const usdLineTotal = (id: string) =>
     usdQuote?.lines?.find((l) => l.cart_item_id === id)?.line_total_usd;
+  // Live sale (Temporary discount): what this order saves vs pre-sale prices.
+  const saleSavingsNgn = n(quoteQ.data?.sale_savings_ngn);
+  const saleSavingsText =
+    saleSavingsNgn > 0
+      ? usdQuote && quoteQ.data?.sale_savings_display != null
+        ? formatCurrency(n(quoteQ.data.sale_savings_display), "USD")
+        : fmt(saleSavingsNgn)
+      : null;
   // Money in the buyer's currency: dollars from the engine, else ₦.
   const show = {
     subtotal: () =>
@@ -967,6 +976,12 @@ function CheckoutPage() {
                   {quoteQ.data ? show.subtotal() : "…"}
                 </dd>
               </div>
+              {saleSavingsText ? (
+                <div className="flex justify-between text-rose">
+                  <dt>{copy.saleSavingsLabel}</dt>
+                  <dd className="font-mono tabular-nums">{saleSavingsText}</dd>
+                </div>
+              ) : null}
               {discountNgn > 0 ? (
                 <div className="flex justify-between text-rose">
                   <dt className="inline-flex items-center gap-1">

@@ -29,6 +29,8 @@ const read = (p) => fs.readFileSync(path.resolve(__dirname, "../..", p), "utf8")
 const T102 = read("migrations/template/000102_business_temporary_discount.sql.template");
 const T103 = read("migrations/template/000103_business_temporary_discount_v2.sql.template");
 const M399 = read("migrations/000399_business_temporary_discount_v2.sql");
+const T104 = read("migrations/template/000104_business_temporary_discount_announce.sql.template");
+const M400 = read("migrations/000400_temporary_discount_announcement.sql");
 
 const BRAND = "pixiegirl";
 const render = (sql) => sql.replaceAll("{{BUSINESS}}", BRAND);
@@ -202,5 +204,30 @@ test("closing a run exactly once (sweep / undo / lazy read race)", async () => {
     );
   const results = await Promise.all([claim(), claim(), claim()]);
   assert.equal(results.filter((r) => r.affectedRows === 1).length, 1);
+  await pg.close();
+});
+
+test("000104 / 000400: announcement columns (re-runnable), status CHECK, AI feature registered once", async () => {
+  const pg = await db();
+  await pg.exec(`CREATE TABLE shared.ai_feature_flags (
+    feature_key text NOT NULL UNIQUE, display_name text NOT NULL, description text,
+    is_enabled boolean NOT NULL DEFAULT true, default_provider text NOT NULL DEFAULT 'deepseek',
+    default_model text NOT NULL DEFAULT 'deepseek-chat', est_cost_per_call_ngn numeric)`);
+  await pg.exec(render(T104));
+  await pg.exec(render(T104)); // the repair pass re-runs it
+  await pg.exec(M400);
+  await pg.exec(M400);
+  const flags = await pg.query(`SELECT feature_key, default_provider FROM shared.ai_feature_flags`);
+  assert.deepEqual(flags.rows, [{ feature_key: "sale_announcement_ai", default_provider: "gemini" }]);
+  const { rows } = await insertRun(pg, "active");
+  await pg.query(
+    `UPDATE ${BRAND}.catalogue_temporary_discounts SET announcement_status = 'sending', announcement_recipients = 120
+      WHERE discount_id = $1`,
+    [rows[0].discount_id],
+  );
+  await assert.rejects(
+    () => pg.query(`UPDATE ${BRAND}.catalogue_temporary_discounts SET announcement_status = 'maybe'`),
+    /check constraint|violates/i,
+  );
   await pg.close();
 });

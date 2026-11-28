@@ -340,6 +340,11 @@ async function getProduct({ brand, slug }) {
     retail_price_usd: styled.retail_price_usd,
     anchor_price_ngn: styled.retail_price_ngn,
     anchor_price_usd: styled.retail_price_usd,
+    // The anchor (unstyled) price before a live sale — equal to it otherwise.
+    was_retail_price_ngn:
+      (allVariants[0] && allVariants[0].presale_anchor_price_ngn) ?? styled.retail_price_ngn,
+    was_retail_price_usd:
+      (allVariants[0] && allVariants[0].presale_anchor_price_usd) ?? styled.retail_price_usd,
     cover_image_url: styled.primary_image_url || null,
     gallery: gallery.map((g) => ({
       image_id: g.image_id,
@@ -367,6 +372,11 @@ async function getProduct({ brand, slug }) {
       sku: v.sku,
       effective_price_ngn: Number(v.effective_price_ngn || 0),
       effective_price_usd: num(v.effective_price_usd),
+      // The price before a live sale (temporary discount) — equal to the
+      // effective price when none is running. The page shows the difference
+      // as a was-price and "You save".
+      was_price_ngn: Number(v.presale_effective_price_ngn ?? v.effective_price_ngn ?? 0),
+      was_price_usd: num(v.presale_effective_price_usd ?? v.effective_price_usd),
       is_default: Boolean(v.colour_is_default),
       // Per-variant stock behind this colour×size's OWN base (falls back to
       // the seed base), so the size picker can grey out sold-out sizes while
@@ -1464,6 +1474,11 @@ async function resolveStyledLine({ brand, item }) {
   const unit = item.unstyled
     ? money(styled.retail_price_ngn || 0)
     : money(v.effective_price_ngn || 0);
+  // What the same line cost before a live sale (equal to `unit` when none):
+  // the cart's "You save". Display only — never what is charged.
+  const wasUnit = item.unstyled
+    ? money(v.presale_anchor_price_ngn ?? styled.retail_price_ngn ?? 0)
+    : money(v.presale_effective_price_ngn ?? v.effective_price_ngn ?? 0);
   if (!unit.gt(0))
     throw new AppError(
       "STYLED_NOT_PRICED",
@@ -1523,6 +1538,9 @@ async function resolveStyledLine({ brand, item }) {
     // The exact colour×size variant priced — lets Sales record this line's
     // pre-sale price while a sale runs (never changes what is charged).
     styled_variant_id: item.styled_variant_id,
+    // Pre-sale unit for the cart's "You save" (display only). Not an
+    // order-line column — createOrder records its own pre-sale price.
+    was_unit_price_ngn: wasUnit.gt(unit) ? toCurrencyString(wasUnit) : null,
     // The exact variant's catalogue (₦, $) pair for the USD engine. Not an
     // order-line column: resolveCartToOrderLines strips it before createOrder.
     usd_pair: usdPricing.pairFromStyled({
@@ -1648,6 +1666,7 @@ async function resolveCartToOrderLines({ brand, items }) {
         },
       });
       delete line.usd_pair;
+      delete line.was_unit_price_ngn;
       orderLines.push(line);
     } else {
       // Generic product line. Retail SKUs are re-validated against the live
@@ -2254,6 +2273,8 @@ async function priceCartItems({ brand, items }) {
     let pair = noPair;
     let unavailable = false;
     let lineVatRate = null;
+    // Pre-sale unit while a temporary discount runs (display: "You save").
+    let wasUnit = null;
     if (ci.styled_variant_id) {
       const resolved = await resolveStyledLine({
         brand,
@@ -2266,7 +2287,10 @@ async function priceCartItems({ brand, items }) {
       unit = resolved
         ? money(resolved.unit_price_ngn)
         : money(ci.unit_price_ngn || 0);
-      if (resolved) pair = resolved.usd_pair;
+      if (resolved) {
+        pair = resolved.usd_pair;
+        if (resolved.was_unit_price_ngn) wasUnit = money(resolved.was_unit_price_ngn);
+      }
       // Same contract as the generic branch below: a line that no longer
       // resolves (e.g. the product was hidden from the website while it sat in
       // the bag) keeps its snapshot for display but is flagged so the UI blocks
@@ -2288,6 +2312,9 @@ async function priceCartItems({ brand, items }) {
       unit = b
         ? money(b.effective_price_ngn || 0)
         : money(ci.unit_price_ngn || 0);
+      // The sale's bundle-block reduction is the only part that is "sale".
+      if (b && Number(b.sale_reduction_ngn) > 0)
+        wasUnit = unit.plus(money(b.sale_reduction_ngn));
       pair = await usdPricing
         .bundlePair({ brand, bundle_id: ci.bundle_id })
         .catch(() => noPair);
@@ -2341,7 +2368,32 @@ async function priceCartItems({ brand, items }) {
           .variantPair({ brand, variant_id: ci.variant_id, unit_ngn: unit })
           .catch(() => noPair);
     }
-    priced.push({ ci, unit, pair, unavailable, vatRate: lineVatRate });
+    priced.push({ ci, unit, pair, unavailable, vatRate: lineVatRate, wasUnit });
+  }
+  // Care & Accessories (generic) lines on sale: their pre-sale website price,
+  // read from the live sale's records (only while the shelf holds the sale
+  // price — an edited price is the new truth).
+  const genericOnSale = priced.filter(
+    (p) => !p.wasUnit && !p.unavailable && p.ci.variant_id && !p.ci.styled_variant_id && !p.ci.bundle_id,
+  );
+  if (genericOnSale.length) {
+    const tempDiscountRepo = require("../catalogue/temporary-discount.repo");
+    const live = await tempDiscountRepo
+      .liveItemValues({
+        brand,
+        keys: genericOnSale.map((p) => ({
+          section: "variants",
+          pk: p.ci.variant_id,
+          col: "price_storefront_ngn",
+        })),
+      })
+      .catch(() => null);
+    if (live && live.discount_id)
+      for (const p of genericOnSale) {
+        const it = live.values.get(`variants:${p.ci.variant_id}:price_storefront_ngn`);
+        if (it && p.unit.eq(money(it.after)) && money(it.before).gt(p.unit))
+          p.wasUnit = money(it.before);
+      }
   }
   return { priced, careCount };
 }
@@ -2378,11 +2430,17 @@ async function quoteCart({
   // the gateway charges. Styled/bundle lines are unchanged.
   let taxNgn = money(0);
   const lines = [];
-  for (const { ci, unit, unavailable, vatRate } of priced) {
+  // What a live sale (temporary discount) saves on this bag: each line's
+  // pre-sale price drop × quantity. Display only — the order records its own.
+  let saleSavingsNgn = money(0);
+  for (const { ci, unit, unavailable, vatRate, wasUnit } of priced) {
     const lineTotal = unit.times(ci.quantity || 1);
     subtotal = subtotal.plus(lineTotal);
     if (vatRate && !unavailable)
       taxNgn = taxNgn.plus(money(toCurrencyString(lineTotal.times(vatRate))));
+    const onSale = !unavailable && wasUnit && wasUnit.gt(unit);
+    if (onSale)
+      saleSavingsNgn = saleSavingsNgn.plus(wasUnit.minus(unit).times(ci.quantity || 1));
     lines.push({
       cart_item_id: ci.cart_item_id,
       name: ci.product_name_snapshot,
@@ -2390,6 +2448,7 @@ async function quoteCart({
       quantity: ci.quantity,
       unit_price_ngn: toCurrencyString(unit),
       line_total_ngn: toCurrencyString(lineTotal),
+      ...(onSale ? { was_unit_price_ngn: toCurrencyString(wasUnit) } : {}),
       ...(unavailable ? { unavailable: true } : {}),
     });
   }
@@ -2517,6 +2576,24 @@ async function quoteCart({
     // Applied coupon (if any) so the checkout page can pre-fill the promo
     // field and forward the code on submit.
     applied_coupon_code: appliedCode,
+    // Live sale (temporary discount): what the customer saves on this bag vs
+    // pre-sale prices — the cart/checkout "You save". In dollars at the
+    // goods' own $/₦ ratio (the USD engine's rule for any ₦ adjustment).
+    sale_savings_ngn: toCurrencyString(saleSavingsNgn),
+    sale_savings_display:
+      usd && saleSavingsNgn.gt(0)
+        ? (() => {
+            const goodsNgn = priced.reduce(
+              (sum, { ci, unit }) => sum.plus(unit.times(ci.quantity || 1)),
+              money(0),
+            );
+            return goodsNgn.gt(0)
+              ? toCurrencyString(
+                  saleSavingsNgn.times(money(usd.goods_usd)).dividedBy(goodsNgn),
+                )
+              : null;
+          })()
+        : null,
   };
 }
 
@@ -2536,6 +2613,32 @@ async function getCareProduct({ brand, slug }) {
 // link + routes so FLH (or a switched-off PXG) never offers the section.
 async function careEnabled({ brand }) {
   return careGate.enabled(brand);
+}
+
+/**
+ * The live site-wide sale (Catalogue → Temporary discount), for the website's
+ * sale banner + countdown and its "−₦20,000" / "−10%" card badges. Public-safe:
+ * what is off and until when — nothing about who set it up. `active: false`
+ * when no sale is running (or a brand isn't set up for sales yet).
+ */
+async function getLiveSale({ brand }) {
+  const tempDiscountRepo = require("../catalogue/temporary-discount.repo");
+  const row = await tempDiscountRepo.publicLiveSale({ brand }).catch(() => null);
+  if (!row) return { active: false };
+  const num = (v) => (v === null || v === undefined ? null : Number(v));
+  return {
+    active: true,
+    discount_type: row.discount_type,
+    value: num(row.value),
+    starts_at: row.started_at || row.period_start,
+    ends_at: row.period_end,
+    bundles:
+      row.bundle_mode === "same"
+        ? { discount_type: row.discount_type, value: num(row.value) }
+        : row.bundle_mode === "own"
+          ? { discount_type: row.bundle_discount_type, value: num(row.bundle_value) }
+          : null,
+  };
 }
 
 // ── Analytics ──────────────────────────────────────────────
@@ -2594,6 +2697,7 @@ async function getInstallHub({ token }) {
 }
 
 module.exports = {
+  getLiveSale,
   listProducts,
   getProduct,
   attachAvailability,

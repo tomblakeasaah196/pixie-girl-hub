@@ -5,6 +5,8 @@ import { Sparkles, ExternalLink } from "lucide-react";
 import {
   addCartItem,
   priceFor,
+  saleSavingFor,
+  wasPriceFor,
   type ProductDetail,
   type Currency,
 } from "@/lib/storefront";
@@ -51,6 +53,38 @@ function SocialProofBadge({
       <ExternalLink className="h-3 w-3" />
     </a>
   );
+}
+
+/** The picked variant's (or unstyled anchor's) pre-sale price + saving while a
+ *  Temporary discount runs; null when it isn't on sale. */
+function saleOfVariant(
+  p: ProductDetail,
+  variantId: string | null,
+  unstyled: boolean,
+  currency: Currency,
+): { was: string; save: string } | null {
+  const card = unstyled
+    ? {
+        effective_price_ngn: p.retail_price_ngn,
+        effective_price_usd: p.retail_price_usd,
+        was_price_ngn: p.was_retail_price_ngn,
+        was_price_usd: p.was_retail_price_usd,
+      }
+    : (() => {
+        const v = p.variants.find((x) => x.styled_variant_id === variantId);
+        return v
+          ? {
+              effective_price_ngn: v.effective_price_ngn,
+              effective_price_usd: v.effective_price_usd,
+              was_price_ngn: v.was_price_ngn,
+              was_price_usd: v.was_price_usd,
+            }
+          : null;
+      })();
+  if (!card) return null;
+  const was = wasPriceFor(card, currency);
+  const save = saleSavingFor(card, currency);
+  return was && save ? { was, save } : null;
 }
 
 function priceOfVariant(
@@ -178,6 +212,10 @@ function ProductPage() {
     unstyled,
     currency,
   );
+  // Live sale (Temporary discount): was-price + "You save" for this pick.
+  const onSale = product
+    ? saleOfVariant(product, selectedVariant?.styled_variant_id ?? null, unstyled, currency)
+    : null;
 
   // Head-size video: YouTube URLs get the lazy branded facade player (same
   // engineering as the live sales landing); anything else falls back to a
@@ -257,7 +295,18 @@ function ProductPage() {
         <h1 className="text-h3 font-display">{product.name}</h1>
         <p className="mt-3 font-mono text-h5">
           {price ?? "-"}
+          {onSale ? (
+            <>
+              <span className="sr-only">, was </span>
+              <s className="ml-3 text-body text-muted-foreground">{onSale.was}</s>
+            </>
+          ) : null}
         </p>
+        {onSale ? (
+          <p className="mt-1 text-body-sm uppercase tracking-[0.2em] text-rose">
+            You save {onSale.save}
+          </p>
+        ) : null}
         {product.social_proof ? (
           <SocialProofBadge proof={product.social_proof} prefix={copy.socialProofPrefix} />
         ) : null}

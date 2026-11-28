@@ -5,6 +5,7 @@ import {
   Clock,
   Hourglass,
   Info,
+  Mail,
   Package,
   Percent,
   RefreshCw,
@@ -15,9 +16,11 @@ import { Modal } from "@/components/ui/Modal";
 import { Button } from "@/components/ui/primitives";
 import { formatDate } from "@/lib/format";
 import { NumberField, Select } from "@/components/ui/controls";
+import { SaleAnnouncementPanel } from "./SaleAnnouncementPanel";
 import {
   useApplyTemporaryDiscount,
   useExtendTemporaryDiscount,
+  useSaleAnnouncement,
   useTemporaryDiscount,
   useTemporaryDiscountPreview,
   useUndoTemporaryDiscount,
@@ -273,6 +276,8 @@ export function TemporaryDiscountModal({
           extending={extend.isPending}
           extendError={extend.isError ? (extend.error instanceof Error ? extend.error.message : "Could not change the end date.") : null}
           extended={extend.isSuccess}
+          // Just set up → the announcement draft opens by itself.
+          announceOnOpen={apply.isSuccess}
         />
       ) : (
         <div className="space-y-5">
@@ -624,6 +629,7 @@ function OpenSalePanel({
   extending,
   extendError,
   extended,
+  announceOnOpen,
 }: {
   run: TemporaryDiscountRun;
   onUndo: () => void;
@@ -633,9 +639,14 @@ function OpenSalePanel({
   extending: boolean;
   extendError: string | null;
   extended: boolean;
+  announceOnOpen: boolean;
 }) {
   const scheduled = run.status === "scheduled";
   const legacy = run.version < 2;
+  const [announcing, setAnnouncing] = useState(announceOnOpen && !legacy);
+  const announcement = useSaleAnnouncement(legacy ? null : run.discount_id);
+  const announced =
+    announcement.data?.status === "sending" || announcement.data?.status === "sent";
   const [newEnd, setNewEnd] = useState(() => ymd(new Date(run.period_end)));
   const today = ymd(new Date());
   const endChanged = newEnd !== ymd(new Date(run.period_end));
@@ -713,6 +724,23 @@ function OpenSalePanel({
         )}
         {extendError && <p className="text-[11.5px] text-danger mt-1">{extendError}</p>}
       </div>
+
+      {/* Customer announcement email (draft → review → send, once). */}
+      {!legacy &&
+        (announcing ? (
+          <SaleAnnouncementPanel
+            discountId={run.discount_id}
+            onDone={() => setAnnouncing(false)}
+          />
+        ) : announced ? (
+          <p className="text-[12px] text-text-faint">
+            Announced to {(announcement.data?.sent_to ?? 0).toLocaleString()} customers by email.
+          </p>
+        ) : (
+          <Button variant="ghost" icon={<Mail className="w-4 h-4" />} onClick={() => setAnnouncing(true)}>
+            Tell your customers
+          </Button>
+        ))}
 
       <div className="flex items-center gap-2">
         <Button

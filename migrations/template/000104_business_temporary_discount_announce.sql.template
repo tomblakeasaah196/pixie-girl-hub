@@ -1,0 +1,40 @@
+-- ============================================================
+-- TEMPLATE 000104 — Temporary discount: the customer announcement
+-- Pixie Girl Hub · Catalogue → Styled tab → Temporary discount
+--
+-- Substitute {{BUSINESS}} with the brand schema (pixiegirl / faitlynhair).
+-- Applied to NEW brands by bootstrap and to EXISTING brands by migration
+-- 000400. No CREATE TABLE, so repair-business-schema re-runs it on every
+-- pass — every statement is idempotent (ADD COLUMN IF NOT EXISTS, constraint
+-- dropped before it is re-added).
+--
+-- WHY (owner, Nov 2026): once a sale is set up, "review the message directly
+-- in a popup … short and compelling, not very formal … if we agree to send it,
+-- it filters all who have email addresses and sends the message out to them."
+-- The email itself rides the Email Campaigns pipeline (consent, unsubscribe,
+-- tracking); these columns tie the sale to the campaign that announced it so
+-- it is sent once, and so the minute sweep can finish a list larger than one
+-- send batch.
+-- ============================================================
+
+ALTER TABLE {{BUSINESS}}.catalogue_temporary_discounts
+  ADD COLUMN IF NOT EXISTS announcement_campaign_id UUID,
+  ADD COLUMN IF NOT EXISTS announcement_status      TEXT,
+  ADD COLUMN IF NOT EXISTS announcement_recipients  INTEGER,
+  ADD COLUMN IF NOT EXISTS announced_at             TIMESTAMPTZ,
+  ADD COLUMN IF NOT EXISTS announced_by             UUID
+    REFERENCES shared.users (user_id) ON DELETE SET NULL,
+  -- The end date the owner's "ends in 24 hours" nudge was sent for — moving
+  -- the end (extend) re-arms it.
+  ADD COLUMN IF NOT EXISTS ending_soon_notified_for TIMESTAMPTZ;
+
+ALTER TABLE {{BUSINESS}}.catalogue_temporary_discounts
+  DROP CONSTRAINT IF EXISTS catalogue_temporary_discounts_announcement_status_check;
+ALTER TABLE {{BUSINESS}}.catalogue_temporary_discounts
+  ADD CONSTRAINT catalogue_temporary_discounts_announcement_status_check
+  CHECK (announcement_status IS NULL OR announcement_status IN ('sending','sent','failed'));
+
+-- The sweep's work list: announcements still going out.
+CREATE INDEX IF NOT EXISTS idx_{{BUSINESS}}_temporary_discounts_announcing
+  ON {{BUSINESS}}.catalogue_temporary_discounts (announced_at)
+  WHERE announcement_status = 'sending';

@@ -32,6 +32,7 @@ function CartPage() {
       summaryTitle: "Summary",
       subtotalLabel: "Subtotal",
       discountLabel: "Discount",
+      saleSavingsLabel: "You save (sale)",
       taxLabel: "VAT (care products)",
       deliveryLabel: "Delivery",
       deliveryValue: "calculated at checkout",
@@ -101,6 +102,16 @@ function CartPage() {
   const usdQuote = currency === "USD" && q?.total_display != null ? q : null;
   const lineUsd = (id: string) =>
     usdQuote?.lines?.find((l) => l.cart_item_id === id)?.unit_price_usd;
+  // Live sale (Temporary discount): a line's pre-sale unit price (₦ view) and
+  // the bag's total saving (₦ or $).
+  const lineWas = (id: string) =>
+    q?.lines?.find((l) => l.cart_item_id === id)?.was_unit_price_ngn;
+  const saleSavings =
+    q && Number(q.sale_savings_ngn || 0) > 0
+      ? usdQuote && q.sale_savings_display != null
+        ? formatCurrency(num(q.sale_savings_display), "USD")
+        : formatFromNgn(num(q.sale_savings_ngn), currency)
+      : null;
   const total = usdQuote
     ? formatCurrency(num(usdQuote.total_display), "USD")
     : q
@@ -164,10 +175,16 @@ function CartPage() {
                   </button>
                 </div>
               </div>
-              <div className="font-mono text-body-sm">
+              <div className="font-mono text-body-sm text-right">
                 {lineUsd(it.cart_item_id) != null
                   ? formatCurrency(num(lineUsd(it.cart_item_id)), "USD")
                   : formatFromNgn(num(it.unit_price_ngn), currency)}
+                {!usdQuote && lineWas(it.cart_item_id) ? (
+                  <s className="block text-[0.7rem] text-muted-foreground">
+                    <span className="sr-only">was </span>
+                    {formatFromNgn(num(lineWas(it.cart_item_id)), currency)}
+                  </s>
+                ) : null}
               </div>
             </li>
           ))}
@@ -188,6 +205,12 @@ function CartPage() {
                   : "..."}
             </dd>
           </div>
+          {saleSavings ? (
+            <div className="flex justify-between text-rose">
+              <dt>{s.saleSavingsLabel}</dt>
+              <dd className="font-mono">{saleSavings}</dd>
+            </div>
+          ) : null}
           {q && Number(q.discount_ngn || 0) > 0 ? (
             <div className="flex justify-between text-rose">
               <dt>{s.discountLabel}</dt>

@@ -297,6 +297,14 @@ async function sweepAllBrands({ now = new Date() } = {}) {
       const ended = await revertExpired({ brand, now });
       const started = await startDue({ brand, now });
       if (ended.length || started.length) out.push({ brand, ended, started });
+      // Side work that must never hold up prices: the 24-hour "ends soon"
+      // nudge to the owner, and the customer announcement's next batch.
+      await require("./temporary-discount.alerts")
+        .notifyEndingSoon({ brand, now })
+        .catch((err) => logger.error({ err, brand }, "temporary-discount ending-soon alert failed"));
+      await require("./temporary-discount.announce")
+        .processAnnouncements({ brand })
+        .catch((err) => logger.error({ err, brand }, "temporary-discount announcement batch failed"));
     } catch (err) {
       logger.error({ err, brand }, "temporary-discount sweep failed for brand");
     }
@@ -334,6 +342,23 @@ async function getStatus({ brand }) {
     recent: recent.map(toDto),
     counts,
     bundles,
+  };
+}
+
+/**
+ * The live sale in one line, for the Hub-wide staff banner (every signed-in
+ * staff member sees it, so they quote the sale price). Null when none is live.
+ */
+async function liveSummary({ brand }) {
+  const row = await repo.publicLiveSale({ brand }).catch(() => null);
+  if (!row) return null;
+  return {
+    discount_type: row.discount_type,
+    value: Number(row.value),
+    ends_at: row.period_end,
+    bundle_mode: row.bundle_mode,
+    bundle_discount_type: row.bundle_discount_type || null,
+    bundle_value: row.bundle_value === null ? null : Number(row.bundle_value),
   };
 }
 
@@ -691,6 +716,7 @@ async function extend({ brand, user, request_id, discount_id = null, period_end,
 
 module.exports = {
   getStatus,
+  liveSummary,
   preview,
   apply,
   undo,

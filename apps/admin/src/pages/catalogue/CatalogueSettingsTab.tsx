@@ -16,6 +16,7 @@ import {
 } from "lucide-react";
 import { Button, Card } from "@/components/ui/primitives";
 import { Toggle, NumberField, ErrorState, Select } from "@/components/ui/controls";
+import { AutoUsdField } from "./AutoUsdField";
 import { Field } from "@/components/ui/Form";
 import { Modal } from "@/components/ui/Modal";
 import { useAuthStore } from "@/stores/auth";
@@ -416,6 +417,14 @@ function UsdPricingCard({ canEdit }: { canEdit: boolean }) {
               ? `Last applied ₦${Number(lastRun.rate).toLocaleString()}/$1 across the catalogue.`
               : "Set every USD price from one exchange rate. Recomputes USD from each item’s Naira price — base variants, styled products, the ladders, bundles and services."}
           </p>
+          {status.data?.config?.usd_fx_rate ? (
+            <p className="text-[12px] text-text-faint mt-1">
+              Dollar prices are automatic: every time a Naira price is added or
+              changed, its dollar price becomes ₦ ÷{" "}
+              {Number(status.data.config.usd_fx_rate).toLocaleString()} at once.
+              Care &amp; Accessories keep their own dollar prices.
+            </p>
+          ) : null}
           {pending && (
             <p className="text-[12px] text-info mt-1">
               ₦{Number(pending.rate).toLocaleString()}/$1 is waiting for CEO
@@ -598,15 +607,16 @@ function LaceLadderCard({
                   />
                 </Field>
                 <Field label="Premium ($)">
-                  <NumberField
+                  <AutoUsdField
+                    ngn={r.premium_ngn ?? 0}
                     value={r.premium_usd != null ? String(r.premium_usd) : ""}
                     onChange={(v) =>
                       patch(i, {
                         premium_usd: v.trim() === "" ? null : Number(v) || 0,
                       })
                     }
-                    suffix="$"
                     placeholder="—"
+                    compact
                   />
                 </Field>
                 <div className="col-span-2 sm:col-span-1 flex items-center justify-between sm:block sm:pb-1.5">

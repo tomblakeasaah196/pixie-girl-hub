@@ -41,6 +41,7 @@ import { Trash2 } from "lucide-react";
 import { UploadProgress } from "@/components/ui/UploadProgress";
 import { useUploadProgress } from "@/lib/use-upload";
 import { ImportExportControls } from "@/components/catalogue/ImportExportControls";
+import { AutoUsdField } from "@/pages/catalogue/AutoUsdField";
 
 /**
  * Service Catalogue (revamps, installs, repairs) — surfaced as a Catalogue
@@ -447,7 +448,7 @@ function ServiceModal({
             <NumberField value={price} onChange={setPrice} suffix="₦" />
           </Field>
           <Field label="Base price" hint="US Dollar">
-            <NumberField value={priceUsd} onChange={setPriceUsd} suffix="$" />
+            <AutoUsdField ngn={price} value={priceUsd} onChange={setPriceUsd} />
           </Field>
           <Field label="Compare-at" hint="optional 'was' price">
             <NumberField value={compareAt} onChange={setCompareAt} suffix="₦" />

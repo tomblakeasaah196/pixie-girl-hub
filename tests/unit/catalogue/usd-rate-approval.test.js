@@ -29,6 +29,7 @@ jest.mock("../../../src/modules/catalogue/usd-reprice.repo", () => ({
   }),
   insertRun: jest.fn(async () => ({ run_id: "run-1", applied_at: "2026-09-27" })),
   setConfigRate: jest.fn(),
+  markExplicitUsd: jest.fn(),
   latestRun: jest.fn(async () => ({ run_id: "run-1", snapshot: {} })),
   restoreSnapshot: jest.fn(async () => 3),
   markUndone: jest.fn(),
@@ -157,4 +158,39 @@ test("only the CEO can undo — undo is a rate change too", async () => {
   });
   const out = await service.undo({ brand: "faitlynhair", user: CEO, request_id: "r" });
   expect(out.rows_restored).toBe(3);
+});
+
+describe("$ follows ₦ (migration 000401)", () => {
+  test("an apply writes $ itself (explicit) and stores the rate WITH its rounding", async () => {
+    await service.apply({ ...input, user: CEO });
+    expect(repo.markExplicitUsd).toHaveBeenCalledTimes(1);
+    expect(repo.markExplicitUsd.mock.invocationCallOrder[0]).toBeLessThan(
+      repo.applyAll.mock.invocationCallOrder[0],
+    );
+    expect(repo.setConfigRate).toHaveBeenCalledWith(
+      expect.objectContaining({ rate: input.rate, rounding: input.rounding }),
+    );
+  });
+
+  test("undo puts the PREVIOUS rate back in force and re-derives $ at it", async () => {
+    repo.latestRun
+      .mockResolvedValueOnce({ run_id: "run-2", rate: 1400, rounding: "exact", snapshot: [] })
+      .mockResolvedValueOnce({ run_id: "run-1", rate: 1300, rounding: "whole", snapshot: [] });
+    await service.undo({ brand: "faitlynhair", user: CEO, request_id: "r" });
+    expect(repo.markUndone).toHaveBeenCalledWith(expect.objectContaining({ run_id: "run-2" }));
+    expect(repo.setConfigRate).toHaveBeenCalledWith(
+      expect.objectContaining({ rate: 1300, rounding: "whole" }),
+    );
+    expect(mockApplied).toEqual([1300]);
+  });
+
+  test("undo of the only run: snapshot restored, rate left as it is", async () => {
+    repo.latestRun
+      .mockResolvedValueOnce({ run_id: "run-1", rate: 1300, rounding: "exact", snapshot: [] })
+      .mockResolvedValueOnce(null);
+    await service.undo({ brand: "faitlynhair", user: CEO, request_id: "r" });
+    expect(repo.restoreSnapshot).toHaveBeenCalledTimes(1);
+    expect(repo.setConfigRate).not.toHaveBeenCalled();
+    expect(mockApplied).toEqual([]);
+  });
 });

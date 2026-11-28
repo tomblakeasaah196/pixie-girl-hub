@@ -52,6 +52,7 @@ import { toViewableImage } from "@/lib/heic";
 import { CoverImageEditor } from "./CoverImageEditor";
 import { BundleCollageEditor } from "./BundleCollageEditor";
 import { BundleProductPicker } from "./BundleProductPicker";
+import { AutoUsdField } from "./AutoUsdField";
 import { ImportExportControls } from "@/components/catalogue/ImportExportControls";
 import {
   computeBundleEconomics,
@@ -542,7 +543,7 @@ function BundleEditorModal({
               <NumberField value={priceNgn} onChange={setPriceNgn} suffix="₦" />
             </Field>
             <Field label="Bundle price" hint="US Dollar">
-              <NumberField value={priceUsd} onChange={setPriceUsd} suffix="$" />
+              <AutoUsdField ngn={priceNgn} value={priceUsd} onChange={setPriceUsd} />
             </Field>
           </div>
         ) : (
@@ -894,10 +895,10 @@ function CreateBundleModal({
               <NumberField value={amount} onChange={setAmount} suffix="₦" />
             </Field>
             <Field label="Bundle price" hint="US Dollar">
-              <NumberField
+              <AutoUsdField
+                ngn={amount}
                 value={amountUsd}
                 onChange={setAmountUsd}
-                suffix="$"
               />
             </Field>
           </div>

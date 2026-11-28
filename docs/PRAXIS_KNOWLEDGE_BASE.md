@@ -1137,9 +1137,19 @@ Girl only, while switched on in Config) · **Categories** · **Collections** ·
   request can wait at a time, and only the CEO can undo. That rate is
   the ONLY ₦/$ rate for sales: the website, sales campaigns, Quick Sale and
   pay links all use it (Settings → Currencies does not override it). A
-  product's own USD price — including one you edit by hand — is exactly what a
-  dollar customer pays for it; a product with no USD price converts at the
-  rate, rounded up to the dollar.
+  product's own USD price is exactly what a dollar customer pays for it; a
+  product with no USD price converts at the rate, rounded up to the dollar.
+- *Change a product's dollar price / why can't I type in the $ box?* You don't
+  need to: **dollar prices are automatic**. The moment a Naira price is added
+  or changed — a new product, a corrected price (₦388 → ₦388,000), a colour,
+  size or lace premium, a variant price, a bundle or a service — its dollar
+  price becomes **₦ ÷ the approved rate** (with the rounding chosen when the
+  rate was applied), so the $ boxes show "auto · ₦ ÷ 1,300" and can't be typed
+  in. To change a dollar price, change the Naira price; to change every dollar
+  price, apply a new rate (Catalogue → **Config** → **Apply USD exchange
+  rate**, CEO approval). **Care & Accessories** items keep their own,
+  hand-set dollar prices. During a Temporary discount the sale sets the dollar
+  prices (the ₦ cut in proportion) and puts them back at the end.
 - *Why does a dollar customer pay $249.99, not ₦ ÷ rate?* Dollar checkouts
   charge each product's catalogue USD price; a campaign or discounted price
   keeps the same percentage off in dollars, and delivery converts at the rate.
@@ -1157,8 +1167,8 @@ Girl only, while switched on in Config) · **Categories** · **Collections** ·
   price — and after the last day everything returns to today's prices **by
   itself** (checked every minute). Wholesale and partner prices are not touched.
   A ₦ amount never makes an item free: items priced at or below it keep their
-  price. Dollar prices follow the ₦ cut in proportion (a hand-set $249.99 stays
-  consistent). The preview warns how many items will sell **below their minimum
+  price. Dollar prices follow the ₦ cut in proportion, rounded the way you
+  pick under **Dollar rounding**. The preview warns how many items will sell **below their minimum
   price** (sales are allowed to). Needs Catalogue **edit**; no approval.
 - *Do bundles get the site-wide discount twice?* No. Bundles are already
   discounted, so in the Temporary discount's **Bundles** setting they **keep

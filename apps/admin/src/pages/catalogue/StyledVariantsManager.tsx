@@ -47,6 +47,7 @@ import { useUploadProgress } from "@/lib/use-upload";
 import { BrandedImageUpload } from "@/components/catalogue/BrandedImageUpload";
 import { Modal } from "@/components/ui/Modal";
 import { BaseProductPicker } from "./BaseProductPicker";
+import { AutoUsdField } from "./AutoUsdField";
 
 /**
  * Colour + size management for a styled product (catalogue PR).
@@ -203,11 +204,13 @@ function ColoursCard({
               />
             </div>
             <div className="w-[130px]">
-              <NumberField
+              <AutoUsdField
+                ngn={premium}
                 value={premiumUsd}
                 onChange={setPremiumUsd}
                 suffix="$+"
                 placeholder="$ premium"
+                compact
               />
             </div>
             <Button
@@ -509,11 +512,13 @@ function ColourRow({
             </div>
             <div className="w-[150px]">
               <label className="micro block mb-1">Colour premium ($)</label>
-              <NumberField
+              <AutoUsdField
+                ngn={editPremiumNgn || 0}
                 value={editPremiumUsd}
                 onChange={setEditPremiumUsd}
                 suffix="$+"
                 placeholder="—"
+                compact
               />
             </div>
             {premiumDirty && (
@@ -976,12 +981,13 @@ function VariantRow({
       <td className="py-2 text-right">
         {canEdit ? (
           <div className="w-[110px] ml-auto">
-            <NumberField
+            <AutoUsdField
+              ngn={override}
               value={overrideUsd}
               onChange={setOverrideUsd}
               placeholder="—"
-              suffix="$"
               className="[&_input]:h-[34px]"
+              compact
             />
           </div>
         ) : v.price_override_usd != null ? (

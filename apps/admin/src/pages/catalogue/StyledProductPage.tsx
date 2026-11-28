@@ -45,6 +45,7 @@ import { StyledProductionManager } from "./StyledProductionManager";
 import { AddToCollection } from "./AddToCollection";
 import { AddToBundle } from "./AddToBundle";
 import { AddToShade } from "./AddToShade";
+import { AutoUsdField } from "./AutoUsdField";
 
 function slugify(s: string) {
   return s
@@ -553,10 +554,10 @@ function StyledEditor({
                 />
               </Field>
               <Field label="Retail price" hint="US Dollar · size S">
-                <NumberField
+                <AutoUsdField
+                  ngn={retail}
                   value={retailUsd}
                   onChange={setRetailUsd}
-                  suffix="$"
                   disabled={!canEdit}
                 />
               </Field>
@@ -569,10 +570,10 @@ function StyledEditor({
                 />
               </Field>
               <Field label="Compare-at" hint="US Dollar · was/now">
-                <NumberField
+                <AutoUsdField
+                  ngn={compareAt}
                   value={compareAtUsd}
                   onChange={setCompareAtUsd}
-                  suffix="$"
                   disabled={!canEdit}
                 />
               </Field>

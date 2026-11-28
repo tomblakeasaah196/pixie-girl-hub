@@ -6,6 +6,7 @@ import { Button, Card } from "@/components/ui/primitives";
 import { NumberField, Toggle, MultiSelect, Select } from "@/components/ui/controls";
 import { FormSection, Field } from "@/components/ui/Form";
 import { toastReport } from "@/lib/error-report";
+import { AutoUsdField } from "./AutoUsdField";
 import {
   useSizeConfig,
   useCategories,
@@ -294,10 +295,10 @@ export function BaseProductWizard() {
                       />
                     </Field>
                     <Field label="Retail ($)">
-                      <NumberField
+                      <AutoUsdField
+                        ngn={p.ngn}
                         value={p.usd}
                         onChange={(v) => setPrice(t.size_code, { usd: v })}
-                        suffix="$"
                         placeholder="—"
                       />
                     </Field>

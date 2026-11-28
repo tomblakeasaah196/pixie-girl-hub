@@ -12,6 +12,7 @@
 
 const mockState = {
   runs: [],
+  order: [],
   writes: [],
   restores: [],
   legacyRestores: [],
@@ -47,12 +48,19 @@ jest.mock("../../../src/modules/catalogue/temporary-discount.repo", () => {
       { pk: "s1", name: "Boss Chick", retail_price_ngn: "388000", retail_price_usd: "249.99" },
     ]),
     bundleCounts: jest.fn(async () => ({ fixed: 1, item_priced: 2 })),
+    // The sale writes its own $ prices: the "$ follows ₦" trigger is told to
+    // stand aside for the transaction before anything touches the shelf.
+    markExplicitUsd: jest.fn(async () => {
+      mockState.order.push("explicit-usd");
+    }),
     insertItems: jest.fn(async ({ section, items }) => {
+      mockState.order.push(`items:${section}`);
       mockState.writes.push({ section, items });
       return items.length;
     }),
     writeSection: jest.fn(async () => 1),
     restoreRun: jest.fn(async ({ discount_id }) => {
+      mockState.order.push("restore");
       mockState.restores.push(discount_id);
       return { restored: 3, kept_edits: 1 };
     }),
@@ -129,6 +137,7 @@ const sale = (over = {}) => ({
 
 beforeEach(() => {
   mockState.runs = [];
+  mockState.order = [];
   mockState.writes = [];
   mockState.restores = [];
   mockState.legacyRestores = [];
@@ -146,6 +155,8 @@ describe("apply", () => {
     expect(styled.find((i) => i.col === "retail_price_ngn").after).toBe("368000.00");
     expect(styled.find((i) => i.col === "compare_at_price_ngn").after).toBe("388000.00");
     expect(events.emit).toHaveBeenCalledWith("temporary_discount.applied", expect.any(Object));
+    // $ written by the sale itself, not re-derived by the trigger.
+    expect(mockState.order[0]).toBe("explicit-usd");
   });
 
   test("bundle block 'same' writes the fixed bundle's own price, once", async () => {
@@ -204,6 +215,9 @@ describe("the sweep", () => {
     expect(mockState.restores).toHaveLength(1);
     expect(mockState.runs[0].status).toBe("ended");
     expect(a[0].kept_edits).toBe(1);
+    // The restore writes exact pre-sale $ values: marked explicit first.
+    const r = mockState.order.indexOf("restore");
+    expect(mockState.order[r - 1]).toBe("explicit-usd");
   });
 
   test("a legacy (USD-only) run ends from its JSON snapshot", async () => {

@@ -477,12 +477,27 @@ async function liveRunId({ client, brand }) {
  *
  * @param {(client?: object) => (sql: string, params?: any[]) => Promise<any>} fn
  */
+/**
+ * The sale writes its own $ prices (the planned ₦-proportional sale price, and
+ * the exact pre-sale value on restore), so the "$ follows ₦" trigger
+ * (migration 000401) stands aside for the rest of this transaction. That keeps
+ * what the shelf holds identical to the run's recorded after_value — which the
+ * edit-safe restore and every presaleExpr lookup (website was-price, bundles
+ * never discounted twice) compare against. Transaction-local, so it needs the
+ * transaction client.
+ */
+async function markExplicitUsd({ client }) {
+  if (!client) throw new Error("markExplicitUsd needs the transaction client");
+  await runner(client)("SELECT set_config('pgh.usd_explicit', 'on', true)");
+}
+
 function setQueryRunner(fn) {
   runner = fn;
 }
 
 module.exports = {
   setQueryRunner,
+  markExplicitUsd,
   SECTIONS,
   SECTION_BY_KEY,
   loadSection,

@@ -103,8 +103,11 @@ const tableRef = (brand, def) =>
  */
 function roundExpr(ngnCol, rate, rounding) {
   const x = `(${ngnCol}::numeric / ${rate})`;
+  // ₦0 is $0 under every rounding (a ₦0 premium must not become +$0.99).
+  // Mirrored by shared.usd_round (migration 000401) and service.roundUsd.
   if (rounding === "whole") return `ROUND(${x}, 0)`;
-  if (rounding === "ninety_nine") return `(FLOOR(${x}) + 0.99)`;
+  if (rounding === "ninety_nine")
+    return `(CASE WHEN ${ngnCol}::numeric = 0 THEN 0 ELSE FLOOR(${x}) + 0.99 END)`;
   return `ROUND(${x}, 2)`;
 }
 
@@ -251,18 +254,38 @@ async function insertRun({
   return rows[0];
 }
 
-/** Persist the last applied rate on the catalogue config (banner + prefill). */
-async function setConfigRate({ client, brand, rate, user_id }) {
+const USD_ROUNDINGS = new Set(["exact", "whole", "ninety_nine"]);
+
+/**
+ * Persist the applied rate AND its rounding on the catalogue config. Both are
+ * what every later ₦ price change derives its $ from (migration 000401:
+ * $ follows ₦ at usd_fx_rate under usd_rounding), as well as the banner,
+ * prefill and every dollar checkout's conversion rate.
+ */
+async function setConfigRate({ client, brand, rate, rounding, user_id }) {
   await ex(client)(
     `INSERT INTO ${brandSchema(brand)}.catalogue_config
-       (singleton, usd_fx_rate, usd_fx_rate_applied_at, usd_fx_rate_applied_by)
-     VALUES (true, $1, now(), $2)
+       (singleton, usd_fx_rate, usd_rounding, usd_fx_rate_applied_at, usd_fx_rate_applied_by)
+     VALUES (true, $1, $2, now(), $3)
      ON CONFLICT (singleton) DO UPDATE SET
        usd_fx_rate = EXCLUDED.usd_fx_rate,
+       usd_rounding = EXCLUDED.usd_rounding,
        usd_fx_rate_applied_at = EXCLUDED.usd_fx_rate_applied_at,
        usd_fx_rate_applied_by = EXCLUDED.usd_fx_rate_applied_by`,
-    [rate, user_id || null],
+    [rate, USD_ROUNDINGS.has(rounding) ? rounding : "exact", user_id || null],
   );
+}
+
+/**
+ * This transaction writes $ prices itself (a rate apply or undo): the
+ * "$ follows ₦" trigger (migration 000401) stands aside until COMMIT. The
+ * figures are the same ₦ ÷ rate either way — the flag just stops the trigger
+ * re-deriving a $ the tool is deliberately restoring from its snapshot.
+ * Transaction-local (set_config … true), so it needs the transaction client.
+ */
+async function markExplicitUsd({ client }) {
+  if (!client) throw new Error("markExplicitUsd needs the transaction client");
+  await ex(client)("SELECT set_config('pgh.usd_explicit', 'on', true)");
 }
 
 /** The most recent run that hasn't been undone (the one Undo would revert). */
@@ -316,7 +339,7 @@ async function markUndone({ client, brand, run_id, user_id }) {
 async function status({ client, brand }) {
   const run = ex(client);
   const { rows: cfg } = await run(
-    `SELECT usd_fx_rate, usd_fx_rate_applied_at, usd_fx_rate_applied_by
+    `SELECT usd_fx_rate, usd_rounding, usd_fx_rate_applied_at, usd_fx_rate_applied_by
        FROM ${brandSchema(brand)}.catalogue_config WHERE singleton = true`,
   );
   const { rows: last } = await run(
@@ -346,6 +369,7 @@ module.exports = {
   applyAll,
   insertRun,
   setConfigRate,
+  markExplicitUsd,
   latestRun,
   restoreSnapshot,
   markUndone,

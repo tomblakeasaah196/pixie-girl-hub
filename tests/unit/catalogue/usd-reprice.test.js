@@ -45,9 +45,13 @@ describe("USD reprice — roundExpr (SQL) mirrors roundUsd", () => {
       "ROUND((price_ngn::numeric / $1), 0)",
     );
   });
-  test("ninety_nine → FLOOR(x) + 0.99", () => {
+  test("ninety_nine → FLOOR(x) + 0.99 (₦0 stays $0)", () => {
     expect(roundExpr("price_ngn", "$1", "ninety_nine")).toBe(
-      "(FLOOR((price_ngn::numeric / $1)) + 0.99)",
+      "(CASE WHEN price_ngn::numeric = 0 THEN 0 ELSE FLOOR((price_ngn::numeric / $1)) + 0.99 END)",
     );
+  });
+  test("₦0 is $0 under every rounding (a ₦0 premium must not become +$0.99)", () => {
+    for (const r of ["exact", "whole", "ninety_nine"]) expect(roundUsd(0, 1300, r)).toBe(0);
+    expect(roundUsd(13000, 1300, "ninety_nine")).toBe(10.99);
   });
 });

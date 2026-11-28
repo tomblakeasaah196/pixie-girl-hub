@@ -39,6 +39,7 @@ const { assertBrand } = require("../../config/brands");
  */
 function roundUsd(ngn, rate, rounding = "exact") {
   if (ngn === null || ngn === undefined) return null;
+  if (money(ngn).isZero()) return 0; // ₦0 is $0 under every rounding
   const x = money(ngn).dividedBy(money(rate));
   if (rounding === "whole")
     return Number(x.toDecimalPlaces(0, Decimal.ROUND_HALF_UP));
@@ -160,6 +161,8 @@ async function assertNoLiveSale({ client, brand }) {
  */
 async function applyWithClient({ client, brand, user, rate, rounding }) {
   await assertNoLiveSale({ client, brand });
+  // This writes every $ itself (and snapshots the old ones for Undo).
+  await repo.markExplicitUsd({ client });
   const { snapshot, counts, rows_changed } = await repo.applyAll({
     client,
     brand,
@@ -176,10 +179,12 @@ async function applyWithClient({ client, brand, user, rate, rounding }) {
     snapshot,
     applied_by: user ? user.user_id : null,
   });
+  // Rate + rounding are what every later ₦ change derives its $ from.
   await repo.setConfigRate({
     client,
     brand,
     rate,
+    rounding,
     user_id: user ? user.user_id : null,
   });
   return { run_id: run.run_id, applied_at: run.applied_at, counts, rows_changed };
@@ -414,6 +419,7 @@ async function undo({ brand, user, request_id }) {
 
   const rows_restored = await transaction(async (client) => {
     await assertNoLiveSale({ client, brand });
+    await repo.markExplicitUsd({ client });
     const restored = await repo.restoreSnapshot({
       client,
       brand,
@@ -425,6 +431,27 @@ async function undo({ brand, user, request_id }) {
       run_id: run.run_id,
       user_id: user ? user.user_id : null,
     });
+    // $ follows ₦ at the configured rate (migration 000401), so Undo puts the
+    // PREVIOUS rate back in force and re-derives every $ from today's ₦ at it
+    // — otherwise the next ₦ edit would price its $ at the rate just undone.
+    // With no earlier run there is no previous rate to return to: the
+    // snapshot's $ values stand and the rate is left as it is.
+    const previous = await repo.latestRun({ client, brand });
+    if (previous) {
+      await repo.setConfigRate({
+        client,
+        brand,
+        rate: previous.rate,
+        rounding: previous.rounding,
+        user_id: user ? user.user_id : null,
+      });
+      await repo.applyAll({
+        client,
+        brand,
+        rate: previous.rate,
+        rounding: previous.rounding,
+      });
+    }
     return restored;
   });
 

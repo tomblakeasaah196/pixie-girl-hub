@@ -7,6 +7,21 @@
 
 const { query, ex } = require("../../config/database");
 const { t } = require("../../config/brands");
+// A sale (temporary discount) never cuts a bundle through its items: every
+// component price here is read as it was BEFORE the live sale (presaleExpr),
+// and an item-priced bundle carries the bundle block's own reduction instead
+// (bundleSaleCols). Fixed-price bundles have their price written by the sale.
+const { presaleExpr, bundleSaleCols } = require("../catalogue/temporary-discount.sql");
+
+/** A component's unit price (₦) at its PRE-SALE value: pinned variant's
+ *  storefront price → the product's default variant → the styled anchor. */
+function componentUnitPriceSql(brand, { v, dv, sp }) {
+  return {
+    pinned: presaleExpr(brand, "variants", `${v}.variant_id`, "price_storefront_ngn", `${v}.price_storefront_ngn`),
+    defaultVariant: presaleExpr(brand, "variants", `${dv}.variant_id`, "price_storefront_ngn", `${dv}.price_storefront_ngn`),
+    styled: presaleExpr(brand, "styled", `${sp}.styled_id`, "retail_price_ngn", `${sp}.retail_price_ngn`),
+  };
+}
 const BUNDLE_COLS = [
   "bundle_code",
   "display_name",
@@ -107,7 +122,9 @@ async function removeComponent({ brand, bundle_id, bundle_product_id }) {
 async function listComponents({ client, brand, bundle_id }) {
   // Unit price for the subtotal preview: the specific variant's price when the
   // component pins a variant, else the product's default-variant storefront
-  // price. NULL-safe — a freshly created base may not be priced yet.
+  // price. NULL-safe — a freshly created base may not be priced yet. Always
+  // the PRE-SALE price (see componentUnitPriceSql).
+  const price = componentUnitPriceSql(brand, { v: "v", dv: "dv", sp: "sp" });
   const { rows } = await ex(client)(
     `SELECT bop.*,
             COALESCE(p.name, sp.name) AS product_name,
@@ -120,13 +137,13 @@ async function listComponents({ client, brand, bundle_id }) {
             -- base-variant line the checkout submits (fixes BUNDLE_INCOMPLETE).
             COALESCE(v.product_id, bop.product_id, sp.base_product_id, bv.product_id) AS match_product_id,
             COALESCE(
-              v.price_storefront_ngn,
-              (SELECT dv.price_storefront_ngn
+              ${price.pinned},
+              (SELECT ${price.defaultVariant}
                  FROM ${t(brand, "product_variants")} dv
                 WHERE dv.product_id = bop.product_id
                 ORDER BY dv.is_default DESC, dv.display_order
                 LIMIT 1),
-              sp.retail_price_ngn
+              ${price.styled}
             ) AS unit_price_ngn,
             -- The component's display photo for the collage: the styled hero
             -- (explicit primary → default colour's first picture → any picture)
@@ -166,22 +183,25 @@ async function list({ brand, only_active, storefront }) {
   // Pre-aggregate each bundle's component subtotal + unit count so the service
   // can derive the effective price/saving for the cards without fetching every
   // component (no N+1). The unit-price COALESCE mirrors listComponents exactly:
-  // pinned variant price → product default-variant price → styled retail.
+  // pinned variant price → product default-variant price → styled retail (all
+  // pre-sale), plus the live sale's bundle-block reduction.
+  const price = componentUnitPriceSql(brand, { v: "v", dv: "dv", sp: "sp" });
   const { rows } = await query(
     `SELECT b.*,
+            ${bundleSaleCols(brand, "b.pricing_model")},
             COALESCE(agg.subtotal, 0) AS component_subtotal_ngn,
             COALESCE(agg.units, 0)    AS unit_count
        FROM ${t(brand, "bundle_offers")} b
        LEFT JOIN LATERAL (
          SELECT SUM(
                   COALESCE(
-                    v.price_storefront_ngn,
-                    (SELECT dv.price_storefront_ngn
+                    ${price.pinned},
+                    (SELECT ${price.defaultVariant}
                        FROM ${t(brand, "product_variants")} dv
                       WHERE dv.product_id = bop.product_id
                       ORDER BY dv.is_default DESC, dv.display_order
                       LIMIT 1),
-                    sp.retail_price_ngn,
+                    ${price.styled},
                     0
                   ) * COALESCE(bop.quantity, 1)
                 ) AS subtotal,
@@ -199,7 +219,8 @@ async function list({ brand, only_active, storefront }) {
 
 async function getById({ brand, id }) {
   const { rows } = await query(
-    `SELECT * FROM ${t(brand, "bundle_offers")} WHERE bundle_id = $1`,
+    `SELECT b.*, ${bundleSaleCols(brand, "b.pricing_model")}
+       FROM ${t(brand, "bundle_offers")} b WHERE b.bundle_id = $1`,
     [id],
   );
   if (!rows[0]) return null;

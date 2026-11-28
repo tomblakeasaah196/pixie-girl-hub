@@ -347,30 +347,68 @@ export interface RawBundle {
   bundle_price_ngn?: string | number | null;
   hero_image_url?: string | null;
   components?: RawBundleComponent[];
+  /** While a sale (temporary discount) runs: the bundle block's reduction for
+   *  an ITEM-PRICED bundle — "percentage" or a flat ₦ "amount" off once per
+   *  bundle. Null otherwise (a fixed-price bundle's own price already carries
+   *  the sale). Component prices are always pre-sale. */
+  sale_reduction_type?: "percentage" | "amount" | null;
+  sale_reduction_value?: string | number | null;
+}
+
+/**
+ * The live sale's bundle-block reduction (mirrors the backend's
+ * temporary-discount.math applyBundleSaleReduction): a percentage, or a flat
+ * ₦ amount once per bundle that never takes it to zero.
+ */
+export function applyBundleSaleReduction(
+  price: number,
+  b: Pick<RawBundle, "sale_reduction_type" | "sale_reduction_value">,
+): number {
+  const v = num(b.sale_reduction_value);
+  if (!b.sale_reduction_type || !(v > 0) || !(price > 0)) return price;
+  if (b.sale_reduction_type === "percentage")
+    return v < 100 ? Math.round(price * (100 - v)) / 100 : price;
+  if (b.sale_reduction_type === "amount") return price > v ? price - v : price;
+  return price;
 }
 
 /**
  * Effective bundle price in NGN — mirrors the backend's computeBundleEconomics so
  * discount-based bundles (pct_off / amount_off) don't show ₦0. `discount_value`
- * is a fraction for pct_off (0.15 = 15%) and ₦/unit for amount_off.
+ * is a fraction for pct_off (0.15 = 15%) and ₦/unit for amount_off. While a sale
+ * runs, an item-priced bundle also takes the bundle block's reduction.
  */
 export function bundleEffectiveNgn(
-  b: Pick<RawBundle, "pricing_model" | "discount_value" | "bundle_price_ngn">,
+  b: Pick<
+    RawBundle,
+    | "pricing_model"
+    | "discount_value"
+    | "bundle_price_ngn"
+    | "sale_reduction_type"
+    | "sale_reduction_value"
+  >,
   subtotalNgn: number,
   units: number,
 ): number {
   const dv = num(b.discount_value);
   const bp = num(b.bundle_price_ngn);
+  let price: number;
   switch (b.pricing_model) {
     case "fixed_bundle_price":
       return bp;
     case "pct_off":
-      return Math.max(0, subtotalNgn - Math.min(subtotalNgn * dv, subtotalNgn));
+      price = Math.max(0, subtotalNgn - Math.min(subtotalNgn * dv, subtotalNgn));
+      break;
     case "amount_off":
-      return Math.max(0, subtotalNgn - Math.min(dv * Math.max(1, units), subtotalNgn));
+      price = Math.max(0, subtotalNgn - Math.min(dv * Math.max(1, units), subtotalNgn));
+      break;
     default:
-      return bp > 0 ? bp : subtotalNgn;
+      // buy_x_get_y / tiered_qty: the website cart and checkout charge the
+      // component subtotal (computeBundleEconomics has no flat-subtotal discount
+      // for them), so the card shows exactly that.
+      price = subtotalNgn;
   }
+  return applyBundleSaleReduction(price, b);
 }
 
 export function mapBundles(rows: RawBundle[]): BundleItem[] {

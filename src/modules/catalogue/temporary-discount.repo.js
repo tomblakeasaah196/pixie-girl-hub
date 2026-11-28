@@ -1,288 +1,96 @@
 /**
- * Temporary discount on USD selling prices — repository.
+ * Temporary discount (a real ₦ + $ sale) — repository.
  * Parameterised SQL only.
  *
- * A "sale window": the owner picks a period and a reduction (a percentage, or
- * a flat ₦ amount per unit), and every USD SELLING price in the catalogue is
- * recomputed from a reduced rate using the same derivation the FX reprice tool
- * uses (usd = ngn / rate — see template 000061 and usd-reprice.repo):
+ * A v2 run works in three set-based steps, all inside the caller's
+ * transaction:
  *
- *     percentage p%     → rate = fx / (1 - p/100)
- *     flat ₦ amount a   → usd  = (ngn - a) / fx
+ *   1. loadSection  — read (and, when applying, lock) every row of a section
+ *                     the sale may change. The math (temporary-discount.math)
+ *                     turns those rows into a plan: every (row, column)
+ *                     with its before → after value.
+ *   2. insertItems  — record the plan in catalogue_temporary_discount_items.
+ *      writeSection — copy each `after_value` onto the shelf.
+ *   3. restoreRun   — at the end, put each `before_value` back ONLY where the
+ *                     shelf still says `after_value`. A value staff changed
+ *                     during the sale is theirs; it is left alone and counted.
  *
- * The prior USD values are snapshotted per row BEFORE the write, in the same
- * shape catalogue_usd_reprice_runs uses, so ending the period (or Undo) puts
- * back the exact numbers that were there. Reverting is deliberately NOT
- * "reprice at the old rate": that would resurrect whatever the FX tool would
- * produce today, not what the shelf actually said yesterday — including any
- * price that had been hand-edited to something that isn't a clean ngn/rate.
+ * Nothing is recomputed on the way back, so the shelf returns to the exact
+ * stored numbers — including hand-set prices that are not a clean conversion.
  *
- * Scope is the catalogue's SELLING prices only:
- *   product_variants · styled_products · styled_product_variants ·
- *   bundle_offers · service_offerings
- * The three premium ladders (styled_size_tiers, styled_lace_sizes,
- * styled_product_colours) are deliberately NOT discounted — owner decision,
- * Nov 2026: a sale moves what a customer pays, not the price ladder's
- * composition. Those ladders are also brand-global rather than per-product
- * (size tiers and lace sizes carry no styled_id at all), so they cannot be
- * scoped to "these styled products" anyway.
- *
- * The table-ref/row-scoping helpers are imported from usd-reprice.repo so the
- * two tools can never disagree about which rows make up the catalogue — in
- * particular the base-products-only rule that keeps separately-authored Care
- * SKUs out of a catalogue-wide action.
+ * Legacy (v1, USD-only) runs kept their prior values as one JSON snapshot on
+ * the run row; restoreSnapshot still reverts those exactly as before.
  */
 
 "use strict";
 
 const { ex } = require("../../config/database");
 const { assertBrand: brandSchema } = require("../../config/brands");
-const repriceRepo = require("./usd-reprice.repo");
-const { charmRound, Decimal } = require("../../utils/money");
+const { SECTIONS, SECTION_BY_KEY, sectionCols, tableRef } = require("./temporary-discount.sql");
 
 /** The SQL runner every query goes through (see setQueryRunner). Defaults to
  *  config/database#ex, which joins the caller's transaction when given a
  *  client and the pool otherwise. */
 let runner = ex;
 
-/** The catalogue's selling-price sections (premium ladders excluded). */
-const SELLING_KEYS = new Set([
-  "variants",
-  "styled",
-  "styled_variants",
-  "bundles",
-  "services",
-]);
+const runsTable = (brand) => `${brandSchema(brand)}.catalogue_temporary_discounts`;
+const itemsTable = (brand) => `${brandSchema(brand)}.catalogue_temporary_discount_items`;
 
-const TABLES = repriceRepo.TABLES.filter((t) => SELLING_KEYS.has(t.key));
-
-// ── Derivation math (mirrored in SQL below — keep the two in sync) ──
+// ── Reading the catalogue ────────────────────────────────────
 
 /**
- * Convert an NGN amount to USD at `rate` under `rounding`.
+ * Every row of one section the sale may change: pk + all written columns
+ * (+ the minimum price, where the section has one, for the below-floor count).
+ * `lock` takes row locks for the apply, so nobody edits a price between the
+ * plan and the write.
  *
- * Byte-for-byte the same result as usd-reprice.service#roundUsd — deliberately
- * duplicated rather than required from there, because that module pulls in the
- * workflow engine, the audit writer and the DB pool, and a repository module
- * must stay loadable on its own. temporary-discount.test.js asserts the two
- * agree, so the duplication cannot silently drift.
- *
- * @param {number|string|null} ngn
- * @param {number|string} rate  NGN per 1 USD
- * @param {"exact"|"whole"|"ninety_nine"} rounding
- * @returns {number|null}
+ * @returns {Promise<Array<object>>}
  */
-function roundUsd(ngn, rate, rounding = "exact") {
-  if (ngn === null || ngn === undefined) return null;
-  const amount = new Decimal(ngn);
-  const x = amount.dividedBy(new Decimal(rate));
-  if (rounding === "whole")
-    return Number(x.toDecimalPlaces(0, Decimal.ROUND_HALF_UP));
-  if (rounding === "ninety_nine") return Number(charmRound(x, "USD"));
-  return Number(x.toDecimalPlaces(2, Decimal.ROUND_HALF_UP));
-}
-
-/**
- * The reduced rate for a PERCENTAGE discount: fx / (1 - p/100).
- *
- * Dividing by this rate is multiplying the plain conversion by (1 - p/100),
- * to the last decimal place — which is what lets the percentage path reuse the
- * exact rounding shape the FX tool already uses.
- *
- * @param {number|string} fx       NGN per 1 USD
- * @param {number|string} percent  percent OFF, 0 < p < 100
- * @returns {number}
- */
-function reducedRate(fx, percent) {
-  return Number(fx) / (1 - Number(percent) / 100);
-}
-
-/**
- * The ₦ scale factor for a FLAT-AMOUNT discount on a given NGN price:
- * (ngn - amount) / ngn. Per-row, because the same ₦ cut is a bigger reduction
- * off a cheap product than an expensive one.
- *
- * @param {number|string} ngn
- * @param {number|string} amount
- * @returns {number} 0 < factor < 1 (the caller has already excluded ngn <= amount)
- */
-function amountRateFactor(ngn, amount) {
-  const n = Number(ngn);
-  return (n - Number(amount)) / n;
-}
-
-/**
- * SQL that converts an NGN column to its DISCOUNTED USD value.
- *
- * `rateParam` is bound to the reduced rate (percentage) or the plain FX rate
- * (amount); `amountParam` is bound to the ₦ reduction and only used by the
- * amount path, exactly mirroring previewUsd below.
- *
- * @param {string} ngnCol
- * @param {string} rateParam    e.g. "$1"
- * @param {string} rounding     "exact" | "whole" | "ninety_nine"
- * @param {"percentage"|"amount"} type
- * @param {string|null} amountParam  e.g. "$2" (amount only)
- * @returns {string}
- */
-function discountExpr(ngnCol, rateParam, rounding, type, amountParam) {
-  const numerator =
-    type === "amount"
-      ? `(${ngnCol}::numeric - ${amountParam})`
-      : `${ngnCol}::numeric`;
-  const x = `(${numerator} / ${rateParam})`;
-  if (rounding === "whole") return `ROUND(${x}, 0)`;
-  if (rounding === "ninety_nine") return `(FLOOR(${x}) + 0.99)`;
-  return `ROUND(${x}, 2)`;
-}
-
-/**
- * JS mirror of the apply math, for the preview and unit tests: what ONE NGN
- * price becomes under this discount. Mirrors discountExpr exactly — the same
- * pairing usd-reprice.test.js guards for the FX tool.
- *
- * @param {number|string|null} ngn
- * @param {number|string} fx  NGN per 1 USD
- * @param {{type:"percentage"|"amount", value:number|string,
- *          rounding?:"exact"|"whole"|"ninety_nine"}} discount
- * @returns {{usd:number|null, plain_usd:number|null, excluded:boolean,
- *            reason:string|null}}
- */
-function previewUsd(ngn, fx, { type, value, rounding = "exact" }) {
-  if (ngn === null || ngn === undefined) {
-    return { usd: null, plain_usd: null, excluded: false, reason: null };
+async function loadSection({ client, brand, def, lock = false }) {
+  const cols = sectionCols(def)
+    .map((c) => `t.${c}`)
+    .join(", ");
+  const params = [];
+  const where = [`(${def.prices.map((p) => `t.${p.ngn} IS NOT NULL`).join(" OR ")})`];
+  if (def.where) where.push(`t.${def.where}`);
+  if (def.brandScoped) {
+    params.push(brand);
+    where.push(`t.business = $${params.length}`);
   }
-  const n = Number(ngn);
-  const plain = roundUsd(n, fx, rounding);
-  if (!Number.isFinite(n) || n <= 0) {
-    // No NGN anchor to discount — nothing to compute.
-    return { usd: null, plain_usd: plain, excluded: false, reason: null };
+  let floorSel = "NULL::numeric AS min_price_ngn";
+  let join = "";
+  if (def.floor) {
+    floorSel = `t.${def.floor} AS min_price_ngn`;
+  } else if (def.key === "styled") {
+    // A styled item sells as its base variant — that variant's floor applies.
+    floorSel = "bv.min_price_ngn AS min_price_ngn";
+    join = `LEFT JOIN ${brandSchema(brand)}.product_variants bv ON bv.variant_id = t.base_variant_id`;
   }
-  if (type === "amount") {
-    if (n <= Number(value)) {
-      // The ₦ cut would take this price to zero or below. Never silently
-      // floored to free — surfaced in the preview as excluded.
-      return {
-        usd: null,
-        plain_usd: plain,
-        excluded: true,
-        reason: "price_not_above_amount",
-      };
-    }
-    return {
-      usd: roundUsd(n * amountRateFactor(n, value), fx, rounding),
-      plain_usd: plain,
-      excluded: false,
-      reason: null,
-    };
-  }
-  return {
-    usd: roundUsd(n, reducedRate(fx, value), rounding),
-    plain_usd: plain,
-    excluded: false,
-    reason: null,
-  };
-}
-
-// ── Row scoping ───────────────────────────────────────────────
-//
-// Placeholders are numbered by the caller as it binds, because the SET clause
-// and the WHERE clause share one numbering space. `whereFor` therefore takes
-// `brandParamIdx` (the index `brand` was bound at, or 0 when the table is not
-// brand-scoped) plus the indices for the two optional filters.
-
-/** Tables that a styled-scoped discount can reach, and through which column.
- *  `null` = the section has no per-styled identity, so a scoped discount
- *  leaves it alone entirely (bundles and services span the whole catalogue;
- *  base product variants belong to products, not styled products). */
-const STYLED_COLUMN = {
-  styled: "styled_id",
-  styled_variants: "styled_id",
-};
-
-/**
- * WHERE clause for one table under this discount.
- *
- * @param {object} def              entry from TABLES
- * @param {object} args
- * @param {string} args.brand
- * @param {number} args.brandParamIdx   placeholder index of `brand` (0 = none)
- * @param {number} [args.minNgnIdx]     placeholder index of the ₦ amount
- * @param {number} [args.styledIdsIdx]  placeholder index of the uuid[] ids
- * @returns {string}
- */
-function whereFor(def, { brand, brandParamIdx, minNgnIdx, styledIdsIdx }) {
-  // The base scope (non-null NGN source, brand, base-products-only) is the
-  // FX tool's, so the two can't drift.
-  let w = repriceRepo.affectedWhere(def, brandParamIdx, brand);
-
-  if (minNgnIdx) {
-    const ngnCols = [...new Set(Object.values(def.cols))];
-    // Amount discounts only touch rows the amount actually reduces.
-    const above = ngnCols.map(
-      (c) => `(${c} IS NOT NULL AND ${c} > $${minNgnIdx})`,
-    );
-    w += ` AND (${above.join(" OR ")})`;
-  }
-
-  if (styledIdsIdx) {
-    const col = STYLED_COLUMN[def.key];
-    // `= ANY(array)` — IN (...) takes a list, not a bound array parameter.
-    w += col ? ` AND ${col} = ANY($${styledIdsIdx}::uuid[])` : ` AND false`;
-  }
-
-  return w;
-}
-
-/**
- * True when a styled-scoped discount cannot reach this section at all — it has
- * no per-styled identity (bundles and services span the whole catalogue, base
- * variants belong to a product). Skipped outright rather than queried with an
- * always-false predicate.
- */
-function outOfScope(def, styledIds) {
-  return (
-    Array.isArray(styledIds) &&
-    styledIds.length > 0 &&
-    !STYLED_COLUMN[def.key]
+  const { rows } = await runner(client)(
+    `SELECT t.${def.pk}::text AS pk, ${cols}, ${floorSel}
+       FROM ${tableRef(brand, def)} t
+       ${join}
+      WHERE ${where.join(" AND ")}
+      ${lock ? "FOR UPDATE OF t" : ""}`,
+    params,
   );
+  return rows;
 }
 
-/** Bind the WHERE's optional filters, returning their placeholder indices. */
-function bindWhereFilters(params, { minNgn, styledIds }) {
-  const out = {};
-  if (minNgn !== null && minNgn !== undefined) {
-    params.push(minNgn);
-    out.minNgnIdx = params.length;
-  }
-  if (Array.isArray(styledIds) && styledIds.length) {
-    params.push(styledIds);
-    out.styledIdsIdx = params.length;
-  }
-  return out;
-}
-
-/** Per-section count of rows a run would change, plus the total. Same shape
- *  as usd-reprice.repo#counts so the modal can render one table. */
-async function counts({ client, brand, styledIds = null, minNgn = null }) {
-  const run = runner(client);
+/** Row counts per section (what a sale could touch at most). */
+async function sectionCounts({ client, brand }) {
   const out = {};
   let total = 0;
-  for (const def of TABLES) {
-    if (outOfScope(def, styledIds)) {
-      out[def.key] = 0;
-      continue;
-    }
+  for (const def of SECTIONS) {
     const params = [];
-    let brandParamIdx = 0;
+    const where = [`(${def.prices.map((p) => `${p.ngn} IS NOT NULL`).join(" OR ")})`];
+    if (def.where) where.push(def.where);
     if (def.brandScoped) {
       params.push(brand);
-      brandParamIdx = 1;
+      where.push(`business = $${params.length}`);
     }
-    const idx = bindWhereFilters(params, { minNgn, styledIds });
-    const { rows } = await run(
-      `SELECT count(*)::int AS n FROM ${repriceRepo.tableRef(brand, def)}
-        WHERE ${whereFor(def, { brand, brandParamIdx, ...idx })}`,
+    const { rows } = await runner(client)(
+      `SELECT count(*)::int AS n FROM ${tableRef(brand, def)} WHERE ${where.join(" AND ")}`,
       params,
     );
     out[def.key] = rows[0].n;
@@ -292,245 +100,118 @@ async function counts({ client, brand, styledIds = null, minNgn = null }) {
   return out;
 }
 
-/** A small representative sample for the preview: name + current vs
- *  discounted USD, so the owner sees real products before → after. */
-async function sampleStyled({ client, brand, limit = 5, styledIds = null }) {
-  const params = [limit];
-  let scope = "";
-  if (Array.isArray(styledIds) && styledIds.length) {
-    params.push(styledIds);
-    scope = ` AND styled_id = ANY($2::uuid[])`;
-  }
+/** Styled products for the preview's before → after table (newest first). */
+async function sampleStyled({ client, brand, limit = 5 }) {
   const { rows } = await runner(client)(
-    `SELECT name, retail_price_ngn, retail_price_usd
+    `SELECT styled_id::text AS pk, name, retail_price_ngn, retail_price_usd,
+            compare_at_price_ngn, compare_at_price_usd
        FROM ${brandSchema(brand)}.styled_products
-      WHERE retail_price_ngn IS NOT NULL AND is_deleted = false${scope}
+      WHERE retail_price_ngn IS NOT NULL AND is_deleted = false
       ORDER BY created_at DESC
-      LIMIT $1`,
-    params,
-  );
-  return rows;
-}
-
-/**
- * Apply the discount across every in-scope table in one pass. For each table:
- * snapshot the prior USD values of exactly the rows about to change, then
- * UPDATE those rows from the discounted expression. Runs inside the caller's
- * transaction (client required).
- *
- * @param {object} args
- * @param {object} args.client
- * @param {string} args.brand
- * @param {"percentage"|"amount"} args.type
- * @param {number} args.value      percent off, or ₦ off per unit
- * @param {number} args.fx         NGN per 1 USD (from catalogue_config)
- * @param {"exact"|"whole"|"ninety_nine"} args.rounding
- * @param {string[]|null} args.styledIds
- * @returns {Promise<{snapshot:object[], counts:object, rows_changed:number}>}
- */
-async function applyAll({
-  client,
-  brand,
-  type,
-  value,
-  fx,
-  rounding,
-  styledIds = null,
-}) {
-  const run = runner(client);
-  const snapshot = [];
-  const changed = {};
-  let total = 0;
-
-  // Percentage: one reduced rate for every row. Amount: the ₦ cut is applied
-  // per row, so the plain FX rate is what gets bound.
-  const rate = type === "percentage" ? reducedRate(fx, value) : Number(fx);
-  const minNgn = type === "amount" ? Number(value) : null;
-
-  for (const def of TABLES) {
-    if (outOfScope(def, styledIds)) {
-      changed[def.key] = 0;
-      continue;
-    }
-    const ref = repriceRepo.tableRef(brand, def);
-    const usdCols = Object.keys(def.cols);
-    const filter = { minNgn, styledIds };
-
-    // 1. Snapshot the prior USD values of exactly the rows this run changes.
-    const snapParams = [];
-    let snapBrandIdx = 0;
-    if (def.brandScoped) {
-      snapParams.push(brand);
-      snapBrandIdx = 1;
-    }
-    const snapIdx = bindWhereFilters(snapParams, filter);
-    const snapSelect = usdCols.map((c) => `'${c}', ${c}`).join(", ");
-    const { rows: snapRows } = await run(
-      `SELECT COALESCE(json_agg(json_build_object(
-                'pk', ${def.pk}::text, ${snapSelect})), '[]'::json) AS rows
-         FROM ${ref}
-        WHERE ${whereFor(def, {
-          brand,
-          brandParamIdx: snapBrandIdx,
-          ...snapIdx,
-        })}`,
-      snapParams,
-    );
-    const rowsSnap = snapRows[0].rows;
-
-    // Nothing matched the scope — don't issue an UPDATE that would rewrite
-    // zero rows and record a phantom section in the snapshot.
-    if (!rowsSnap.length) {
-      changed[def.key] = 0;
-      continue;
-    }
-
-    // 2. Recompute each USD column from its NGN source under the discount.
-    //    $1 = rate, $2 = ₦ amount (amount path only).
-    const params = [rate];
-    let amountParam = null;
-    if (type === "amount") {
-      params.push(Number(value));
-      amountParam = `$${params.length}`;
-    }
-    const sets = Object.entries(def.cols)
-      .map(([usd, ngn]) => {
-        const next = discountExpr(ngn, "$1", rounding, type, amountParam);
-        // Leave the USD value alone where there is no NGN anchor to convert.
-        return `${usd} = CASE WHEN ${ngn} IS NULL THEN ${usd} ELSE ${next} END`;
-      })
-      .join(", ");
-
-    let brandParamIdx = 0;
-    if (def.brandScoped) {
-      params.push(brand);
-      brandParamIdx = params.length;
-    }
-    const idx = bindWhereFilters(params, filter);
-
-    const res = await run(
-      `UPDATE ${ref} SET ${sets}
-        WHERE ${whereFor(def, { brand, brandParamIdx, ...idx })}`,
-      params,
-    );
-
-    changed[def.key] = res.rowCount;
-    total += res.rowCount;
-    if (res.rowCount > 0) {
-      snapshot.push({
-        key: def.key,
-        table: def.table,
-        schema: def.schema || brand,
-        pk: def.pk,
-        usd_cols: usdCols,
-        rows: rowsSnap,
-      });
-    }
-  }
-
-  changed.total = total;
-  return { snapshot, counts: changed, rows_changed: total };
-}
-
-/** Insert the run row (discount parameters + snapshot for the revert). */
-async function insertRun({
-  client,
-  brand,
-  type,
-  value,
-  rounding,
-  fx,
-  styledIds,
-  period_start,
-  period_end,
-  rows_changed,
-  snapshot,
-  counts: sectionCounts,
-  applied_by,
-}) {
-  const { rows } = await runner(client)(
-    `INSERT INTO ${brandSchema(brand)}.catalogue_temporary_discounts
-       (discount_type, value, rounding, fx_rate, scope, styled_ids,
-        period_start, period_end, rows_changed, snapshot, counts, applied_by)
-     VALUES ($1, $2, $3, $4, $5::jsonb, $6::uuid[], $7, $8, $9, $10::jsonb,
-             $11::jsonb, $12)
-     RETURNING discount_id, applied_at`,
-    [
-      type,
-      Number(value),
-      rounding,
-      Number(fx),
-      JSON.stringify({ type, value: Number(value), fx: Number(fx), rounding }),
-      styledIds && styledIds.length ? styledIds : null,
-      period_start,
-      period_end,
-      rows_changed,
-      JSON.stringify(snapshot || []),
-      JSON.stringify(sectionCounts || {}),
-      applied_by || null,
-    ],
-  );
-  return rows[0];
-}
-
-/** The live (active) discount for this brand, or null. */
-async function activeRun({ client, brand }) {
-  const { rows } = await runner(client)(
-    `SELECT d.discount_id, d.discount_type, d.value, d.rounding, d.fx_rate,
-            d.styled_ids, d.period_start, d.period_end, d.rows_changed,
-            d.counts, d.applied_at, u.email AS applied_by_email
-       FROM ${brandSchema(brand)}.catalogue_temporary_discounts d
-       LEFT JOIN shared.users u ON u.user_id = d.applied_by
-      WHERE d.status = 'active'
-      LIMIT 1`,
-  );
-  return rows[0] || null;
-}
-
-/** Active discounts whose window has closed — the cron sweep's work list. */
-async function dueRuns({ client, brand, now = new Date() }) {
-  const { rows } = await runner(client)(
-    `SELECT discount_id, period_end
-       FROM ${brandSchema(brand)}.catalogue_temporary_discounts
-      WHERE status = 'active' AND period_end <= $1
-      ORDER BY period_end ASC`,
-    [now],
-  );
-  return rows;
-}
-
-/** One run with its snapshot (the revert needs the full row). */
-async function loadRun({ client, brand, discount_id }) {
-  const { rows } = await runner(client)(
-    `SELECT discount_id, discount_type, value, rounding, fx_rate, styled_ids,
-            period_start, period_end, rows_changed, snapshot, counts, status
-       FROM ${brandSchema(brand)}.catalogue_temporary_discounts
-      WHERE discount_id = $1`,
-    [discount_id],
-  );
-  return rows[0] || null;
-}
-
-/** Recent runs, for the modal's history list. */
-async function recentRuns({ client, brand, limit = 5 }) {
-  const { rows } = await runner(client)(
-    `SELECT d.discount_id, d.discount_type, d.value, d.rounding,
-            d.period_start, d.period_end, d.rows_changed, d.status,
-            d.revert_reason, d.reverted_at, d.applied_at,
-            u.email AS applied_by_email
-       FROM ${brandSchema(brand)}.catalogue_temporary_discounts d
-       LEFT JOIN shared.users u ON u.user_id = d.applied_by
-      ORDER BY d.applied_at DESC
       LIMIT $1`,
     [limit],
   );
   return rows;
 }
 
+/** Bundles split by how the sale prices them (for the preview + modal copy). */
+async function bundleCounts({ client, brand }) {
+  const { rows } = await runner(client)(
+    `SELECT count(*) FILTER (WHERE pricing_model = 'fixed_bundle_price')::int AS fixed,
+            count(*) FILTER (WHERE pricing_model <> 'fixed_bundle_price')::int AS item_priced
+       FROM ${brandSchema(brand)}.bundle_offers
+      WHERE is_active = true`,
+  );
+  return rows[0] || { fixed: 0, item_priced: 0 };
+}
+
+// ── Writing the sale ─────────────────────────────────────────
+
+const ITEM_CHUNK = 1000;
+
+/** Record a section's plan (before → after per column) for this run. */
+async function insertItems({ client, brand, discount_id, section, items }) {
+  let inserted = 0;
+  for (let i = 0; i < items.length; i += ITEM_CHUNK) {
+    const chunk = items.slice(i, i + ITEM_CHUNK);
+    const res = await runner(client)(
+      `INSERT INTO ${itemsTable(brand)}
+         (discount_id, section, pk, col, before_value, after_value)
+       SELECT $1, $2, s.pk::uuid, s.col, s.before::numeric, s.after::numeric
+         FROM json_to_recordset($3::json) AS s(pk text, col text, before text, after text)`,
+      [discount_id, section, JSON.stringify(chunk)],
+    );
+    inserted += res.rowCount || 0;
+  }
+  return inserted;
+}
+
+/** Copy every planned `after_value` of a section onto the shelf. */
+async function writeSection({ client, brand, discount_id, def }) {
+  let written = 0;
+  for (const col of sectionCols(def)) {
+    const res = await runner(client)(
+      `UPDATE ${tableRef(brand, def)} AS t
+          SET ${col} = i.after_value
+         FROM ${itemsTable(brand)} i
+        WHERE i.discount_id = $1 AND i.section = $2 AND i.col = $3
+          AND t.${def.pk} = i.pk`,
+      [discount_id, def.key, col],
+    );
+    written += res.rowCount || 0;
+  }
+  return written;
+}
+
 /**
- * Restore every snapshotted USD value for a run (set-based per table via
- * json_to_recordset). Same shape and implementation as the FX tool's restore,
- * because the snapshot is the same shape by design.
+ * Put a v2 run's prices back. Each value returns to `before_value` only while
+ * the shelf still holds the sale's `after_value`; anything else is a change
+ * someone made during the sale and is kept.
+ *
+ * @returns {Promise<{restored:number, kept_edits:number}>}
+ *   restored   — values put back
+ *   kept_edits — rows (products/variants/…) holding at least one value staff
+ *                changed during the sale, which the restore therefore kept
+ */
+async function restoreRun({ client, brand, discount_id }) {
+  let restored = 0;
+  for (const def of SECTIONS) {
+    for (const col of sectionCols(def)) {
+      const res = await runner(client)(
+        `UPDATE ${tableRef(brand, def)} AS t
+            SET ${col} = i.before_value
+           FROM ${itemsTable(brand)} i
+          WHERE i.discount_id = $1 AND i.section = $2 AND i.col = $3
+            AND t.${def.pk} = i.pk
+            AND t.${col} IS NOT DISTINCT FROM i.after_value`,
+        [discount_id, def.key, col],
+      );
+      restored += res.rowCount || 0;
+    }
+  }
+  // Anything still not at its pre-sale value was changed by someone during
+  // the sale (the restore above left it alone on purpose).
+  let kept = 0;
+  for (const def of SECTIONS) {
+    const checks = sectionCols(def)
+      .map((col) => `(i.col = '${col}' AND t.${col} IS DISTINCT FROM i.before_value)`)
+      .join(" OR ");
+    const { rows } = await runner(client)(
+      `SELECT count(DISTINCT i.pk)::int AS n
+         FROM ${itemsTable(brand)} i
+         JOIN ${tableRef(brand, def)} t ON t.${def.pk} = i.pk
+        WHERE i.discount_id = $1 AND i.section = $2 AND (${checks})`,
+      [discount_id, def.key],
+    );
+    kept += rows[0].n;
+  }
+  return { restored, kept_edits: kept };
+}
+
+/**
+ * Restore a LEGACY (v1, USD-only) run's JSON snapshot — set-based per table.
+ * Unchanged from v1 so a sale that was live across the upgrade ends exactly as
+ * it would have.
  */
 async function restoreSnapshot({ client, brand, snapshot }) {
   const run = runner(client);
@@ -542,9 +223,7 @@ async function restoreSnapshot({ client, brand, snapshot }) {
     const cols = entry.usd_cols || [];
     if (!cols.length) continue;
     const sets = cols.map((c) => `${c} = s."${c}"`).join(", ");
-    const recordCols = ["pk text", ...cols.map((c) => `"${c}" numeric`)].join(
-      ", ",
-    );
+    const recordCols = ["pk text", ...cols.map((c) => `"${c}" numeric`)].join(", ");
     const res = await run(
       `UPDATE ${ref} AS t SET ${sets}
          FROM json_to_recordset($1::json) AS s(${recordCols})
@@ -556,10 +235,140 @@ async function restoreSnapshot({ client, brand, snapshot }) {
   return restored;
 }
 
+// ── The run rows ─────────────────────────────────────────────
+
+const RUN_COLS = `d.discount_id, d.discount_type, d.value, d.rounding, d.fx_rate,
+  d.styled_ids, d.period_start, d.period_end, d.rows_changed, d.counts,
+  d.status, d.revert_reason, d.reverted_at, d.applied_at, d.started_at,
+  d.snapshot_version, d.bundle_mode, d.bundle_discount_type, d.bundle_value,
+  d.kept_edits, d.below_floor_count`;
+
+/** Insert a v2 run — 'scheduled' (future start) or 'active' (starts now). */
+async function insertRun({
+  client,
+  brand,
+  status,
+  type,
+  value,
+  rounding,
+  fx,
+  period_start,
+  period_end,
+  bundle_mode,
+  bundle_discount_type,
+  bundle_value,
+  applied_by,
+}) {
+  const { rows } = await runner(client)(
+    `INSERT INTO ${runsTable(brand)}
+       (status, snapshot_version, discount_type, value, rounding, fx_rate, scope,
+        period_start, period_end, bundle_mode, bundle_discount_type, bundle_value,
+        applied_by, snapshot, counts)
+     VALUES ($1, 2, $2, $3, $4, $5, $6::jsonb, $7, $8, $9, $10, $11, $12,
+             '[]'::jsonb, '{}'::jsonb)
+     RETURNING discount_id, applied_at`,
+    [
+      status,
+      type,
+      Number(value),
+      rounding,
+      fx === null || fx === undefined ? null : Number(fx),
+      JSON.stringify({ type, value: Number(value), rounding, price_lists: ["storefront", "pos"] }),
+      period_start,
+      period_end,
+      bundle_mode || "none",
+      bundle_mode === "own" ? bundle_discount_type : null,
+      bundle_mode === "own" ? Number(bundle_value) : null,
+      applied_by || null,
+    ],
+  );
+  return rows[0];
+}
+
+/** Mark a run live with what it changed. */
+async function markStarted({ client, brand, discount_id, rows_changed, counts, below_floor, fx }) {
+  const { rowCount } = await runner(client)(
+    `UPDATE ${runsTable(brand)}
+        SET status = 'active', started_at = now(), rows_changed = $2,
+            counts = $3::jsonb, below_floor_count = $4,
+            fx_rate = COALESCE($5, fx_rate)
+      WHERE discount_id = $1 AND status IN ('scheduled','active')`,
+    [
+      discount_id,
+      rows_changed,
+      JSON.stringify(counts || {}),
+      below_floor || 0,
+      fx === null || fx === undefined ? null : Number(fx),
+    ],
+  );
+  return rowCount > 0;
+}
+
+/** The open (scheduled or live) run for this brand, or null. */
+async function openRun({ client, brand, lock = false }) {
+  const { rows } = await runner(client)(
+    `SELECT ${RUN_COLS}, u.email AS applied_by_email
+       FROM ${runsTable(brand)} d
+       LEFT JOIN shared.users u ON u.user_id = d.applied_by
+      WHERE d.status IN ('scheduled','active')
+      ORDER BY d.applied_at DESC
+      LIMIT 1
+      ${lock ? "FOR UPDATE OF d" : ""}`,
+  );
+  return rows[0] || null;
+}
+
+/** Live runs whose window has closed — the sweep's revert list. */
+async function dueToEnd({ client, brand, now = new Date() }) {
+  const { rows } = await runner(client)(
+    `SELECT discount_id FROM ${runsTable(brand)}
+      WHERE status = 'active' AND period_end <= $1
+      ORDER BY period_end ASC`,
+    [now],
+  );
+  return rows;
+}
+
+/** Scheduled runs whose start has arrived — the sweep's start list. */
+async function dueToStart({ client, brand, now = new Date() }) {
+  const { rows } = await runner(client)(
+    `SELECT discount_id FROM ${runsTable(brand)}
+      WHERE status = 'scheduled' AND period_start <= $1
+      ORDER BY period_start ASC`,
+    [now],
+  );
+  return rows;
+}
+
+/** One run (snapshot included — a legacy revert needs it), optionally locked. */
+async function loadRun({ client, brand, discount_id, lock = false }) {
+  const { rows } = await runner(client)(
+    `SELECT ${RUN_COLS}, d.snapshot
+       FROM ${runsTable(brand)} d
+      WHERE d.discount_id = $1
+      ${lock ? "FOR UPDATE" : ""}`,
+    [discount_id],
+  );
+  return rows[0] || null;
+}
+
+/** Recent runs for the modal's history. */
+async function recentRuns({ client, brand, limit = 5 }) {
+  const { rows } = await runner(client)(
+    `SELECT ${RUN_COLS}, u.email AS applied_by_email
+       FROM ${runsTable(brand)} d
+       LEFT JOIN shared.users u ON u.user_id = d.applied_by
+      ORDER BY d.applied_at DESC
+      LIMIT $1`,
+    [limit],
+  );
+  return rows;
+}
+
 /**
- * Mark a run no longer live. Guarded on `status = 'active'`, so the cron, a
- * lazy revert and a manual Undo racing each other can only ever revert ONCE —
- * losers get no row back and skip the restore.
+ * Close an open run. Guarded on its CURRENT status, so the sweep, a lazy
+ * revert and a manual Undo racing each other can only close it ONCE — the
+ * losers get false and must not restore anything.
  *
  * @returns {Promise<boolean>} true when THIS call made the transition.
  */
@@ -567,20 +376,35 @@ async function closeRun({
   client,
   brand,
   discount_id,
+  from = ["active"],
   status,
   reason,
   user_id,
+  kept_edits = null,
 }) {
   const { rowCount } = await runner(client)(
-    `UPDATE ${brandSchema(brand)}.catalogue_temporary_discounts
-        SET status = $2, revert_reason = $3, reverted_at = now(), reverted_by = $4
-      WHERE discount_id = $1 AND status = 'active'`,
-    [discount_id, status, reason, user_id || null],
+    `UPDATE ${runsTable(brand)}
+        SET status = $2, revert_reason = $3, reverted_at = now(), reverted_by = $4,
+            kept_edits = COALESCE($6, kept_edits)
+      WHERE discount_id = $1 AND status = ANY($5::text[])`,
+    [discount_id, status, reason, user_id || null, from, kept_edits],
   );
   return rowCount > 0;
 }
 
-/** The stored FX rate (NGN per USD) the discount derives from, or null. */
+/** Move an open run's end (extend or shorten). */
+async function setPeriodEnd({ client, brand, discount_id, period_end }) {
+  const { rows } = await runner(client)(
+    `UPDATE ${runsTable(brand)}
+        SET period_end = $2
+      WHERE discount_id = $1 AND status IN ('scheduled','active')
+      RETURNING discount_id, period_end`,
+    [discount_id, period_end],
+  );
+  return rows[0] || null;
+}
+
+/** The stored ₦/$ rate (NGN per USD), or null — informational in v2. */
 async function configuredFx({ client, brand }) {
   const { rows } = await runner(client)(
     `SELECT usd_fx_rate FROM ${brandSchema(brand)}.catalogue_config
@@ -591,11 +415,49 @@ async function configuredFx({ client, brand }) {
 }
 
 /**
+ * Pre-sale values for specific rows under the LIVE run — what a line would
+ * have cost before the sale. Only values the shelf still holds at the sale
+ * price count (an edited price is the new truth). Keyed "section:pk:col".
+ *
+ * @param {object} a
+ * @param {Array<{section:string, pk:string, col:string}>} a.keys
+ * @returns {Promise<{discount_id:string|null, values:Map<string,{before:string, after:string}>}>}
+ */
+async function liveItemValues({ client, brand, keys }) {
+  const out = new Map();
+  const run = await runner(client)(
+    `SELECT discount_id FROM ${runsTable(brand)}
+      WHERE status = 'active' AND snapshot_version >= 2 LIMIT 1`,
+  );
+  const discountId = run.rows[0] ? run.rows[0].discount_id : null;
+  if (!discountId || !keys || !keys.length) return { discount_id: discountId, values: out };
+  const { rows } = await runner(client)(
+    `SELECT i.section, i.pk::text AS pk, i.col,
+            i.before_value::text AS before, i.after_value::text AS after
+       FROM ${itemsTable(brand)} i
+       JOIN json_to_recordset($2::json) AS k(section text, pk text, col text)
+         ON k.section = i.section AND k.pk::uuid = i.pk AND k.col = i.col
+      WHERE i.discount_id = $1`,
+    [discountId, JSON.stringify(keys)],
+  );
+  for (const r of rows) out.set(`${r.section}:${r.pk}:${r.col}`, { before: r.before, after: r.after });
+  return { discount_id: discountId, values: out };
+}
+
+/** The live v2 run's id, or null — stamped on every order placed during it. */
+async function liveRunId({ client, brand }) {
+  const { rows } = await runner(client)(
+    `SELECT discount_id FROM ${runsTable(brand)}
+      WHERE status = 'active' AND snapshot_version >= 2 LIMIT 1`,
+  );
+  return rows[0] ? rows[0].discount_id : null;
+}
+
+/**
  * Swap the SQL runner. Production never calls this: the repository resolves
  * queries through config/database#ex so it joins the caller's transaction.
- * It exists so tests/helpers/temporary-discount-repo-pglite.node.cjs can drive
- * the REAL SQL against an embedded PostgreSQL and catch placeholder-numbering
- * bugs that a mocked client cannot see.
+ * It exists so the PGlite fixtures can drive the REAL SQL against an embedded
+ * PostgreSQL and catch placeholder/column bugs a mocked client cannot see.
  *
  * @param {(client?: object) => (sql: string, params?: any[]) => Promise<any>} fn
  */
@@ -605,22 +467,26 @@ function setQueryRunner(fn) {
 
 module.exports = {
   setQueryRunner,
-  TABLES,
-  SELLING_KEYS,
-  reducedRate,
-  amountRateFactor,
-  discountExpr,
-  previewUsd,
-  whereFor,
-  counts,
+  SECTIONS,
+  SECTION_BY_KEY,
+  loadSection,
+  sectionCounts,
   sampleStyled,
-  applyAll,
+  bundleCounts,
+  insertItems,
+  writeSection,
+  restoreRun,
+  restoreSnapshot,
   insertRun,
-  activeRun,
-  dueRuns,
+  markStarted,
+  openRun,
+  dueToEnd,
+  dueToStart,
   loadRun,
   recentRuns,
-  restoreSnapshot,
   closeRun,
+  setPeriodEnd,
   configuredFx,
+  liveItemValues,
+  liveRunId,
 };

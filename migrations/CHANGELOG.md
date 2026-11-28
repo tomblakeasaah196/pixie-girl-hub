@@ -11,6 +11,37 @@ patches; only the in-order `.sql` files.
 
 ---
 
+## 2026-11-28 — Temporary discount v2: a real ₦ + $ sale
+
+**Source:** Owner — *"I reduce 20000 off every item and it reduces the price in
+catalogue both Naira and dollar and it does so everywhere. Paylink, website,
+everywhere. If it is for 10 days it does so for 10 days. From start day to end
+day and after that everything becomes normal again."* Plus: bundles must never
+be discounted twice (a Bundles block decides their sale price).
+
+**Files:** `template/000103_business_temporary_discount_v2.sql.template` (new,
+per-brand), `000399_business_temporary_discount_v2.sql` (new, both schemas).
+
+- New table `catalogue_temporary_discount_items` — every value a v2 sale
+  changed, `(discount_id, section, pk, col, before_value, after_value)`. Drives
+  the edit-safe end-of-sale restore (a value goes back only while it still holds
+  the sale price) and every bundle path's pre-sale component price.
+- `catalogue_temporary_discounts`: `status` gains `scheduled`; new
+  `snapshot_version` (1 legacy JSON / 2 items table), `started_at`,
+  `bundle_mode` (`none`/`same`/`own`) + `bundle_discount_type` /
+  `bundle_value` (CHECKed, NULL-safe), `kept_edits`, `below_floor_count`;
+  `fx_rate` now nullable. New unique index `uq_<brand>_temporary_discounts_open`
+  — at most one scheduled-or-active sale per brand.
+- Orders record the sale: `sales_orders.temporary_discount_id` +
+  `sale_savings_ngn`, `sales_order_lines.presale_unit_price_ngn` +
+  `bundle_offer_id`.
+- One-off in 000399: a legacy USD-only sale LIVE at deploy gets its bundle USD
+  prices restored and its bundles snapshot section removed (owner decision).
+
+See `docs/TEMPORARY_DISCOUNT.md`.
+
+---
+
 ## 2026-11-08 — Temporary discount on USD selling prices
 
 **Source:** Owner directive — *"pick a period, then percentage reduction or

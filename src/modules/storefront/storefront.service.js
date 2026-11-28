@@ -1520,6 +1520,9 @@ async function resolveStyledLine({ brand, item }) {
     // auto-opens a job on order.paid (V2.2 §6.24).
     styled_id,
     line_kind: "styled",
+    // The exact colour×size variant priced — lets Sales record this line's
+    // pre-sale price while a sale runs (never changes what is charged).
+    styled_variant_id: item.styled_variant_id,
     // The exact variant's catalogue (₦, $) pair for the USD engine. Not an
     // order-line column: resolveCartToOrderLines strips it before createOrder.
     usd_pair: usdPricing.pairFromStyled({
@@ -1598,6 +1601,8 @@ async function resolveStorefrontBundle({ brand, bundle_id, copies }) {
       quantity: compQty * units,
       unit_price_ngn: toCurrencyString(money(comp.unit_price_ngn || 0)),
       product_name_snapshot: comp.styled_name || comp.product_name || null,
+      // The catalogue bundle this component was sold in (Sale Events report).
+      bundle_offer_id: bundle_id,
       // Bundle component was a styled SKU — keep the provenance so Sales writes
       // line_kind='styled' and Studio opens a job for the styling work.
       ...(comp.styled_id
@@ -1605,9 +1610,12 @@ async function resolveStorefrontBundle({ brand, bundle_id, copies }) {
         : {}),
     });
   }
-  // discount_ngn is per single bundle (decorateBundle) → × copies.
+  // discount_ngn is per single bundle (decorateBundle) → × copies. Component
+  // prices are PRE-SALE (listComponents); while a sale runs, discount_ngn also
+  // carries the bundle block's reduction, sale_reduction_ngn of it.
   const discountNgn = money(bundle.discount_ngn || 0).times(units);
-  return { orderLines, discountNgn };
+  const saleSavingsNgn = money(bundle.sale_reduction_ngn || 0).times(units);
+  return { orderLines, discountNgn, saleSavingsNgn };
 }
 
 // Resolve every cart line to sellable order lines + the accumulated bundle
@@ -1617,6 +1625,9 @@ async function resolveStorefrontBundle({ brand, bundle_id, copies }) {
 async function resolveCartToOrderLines({ brand, items }) {
   const orderLines = [];
   let bundleDiscountNgn = money(0);
+  // The part of the bundle discounts the live sale's bundle block gave — the
+  // order records it as savings (createOrder sale_bundle_savings_ngn).
+  let bundleSaleSavingsNgn = money(0);
   for (const ci of items) {
     if (ci.bundle_id) {
       const resolved = await resolveStorefrontBundle({
@@ -1626,6 +1637,7 @@ async function resolveCartToOrderLines({ brand, items }) {
       });
       orderLines.push(...resolved.orderLines);
       bundleDiscountNgn = bundleDiscountNgn.plus(resolved.discountNgn);
+      bundleSaleSavingsNgn = bundleSaleSavingsNgn.plus(resolved.saleSavingsNgn);
     } else if (ci.styled_variant_id) {
       const line = await resolveStyledLine({
         brand,
@@ -1678,7 +1690,7 @@ async function resolveCartToOrderLines({ brand, items }) {
       });
     }
   }
-  return { orderLines, bundleDiscountNgn };
+  return { orderLines, bundleDiscountNgn, bundleSaleSavingsNgn };
 }
 
 /**
@@ -1882,7 +1894,7 @@ async function checkout({ brand, cart_id, sessionCustomerId = null, input = {} }
   }
 
   // 2. Resolve cart → order lines (server-priced) + bundle discount.
-  const { orderLines, bundleDiscountNgn } = await resolveCartToOrderLines({
+  const { orderLines, bundleDiscountNgn, bundleSaleSavingsNgn } = await resolveCartToOrderLines({
     brand,
     items,
   });
@@ -2013,6 +2025,11 @@ async function checkout({ brand, cart_id, sessionCustomerId = null, input = {} }
       // the decorated bundle discount the storefront already displayed.
       campaign_deal_discount_ngn: bundleDiscountNgn.gt(money(0))
         ? toCurrencyString(bundleDiscountNgn)
+        : undefined,
+      // Of that, what the live sale's bundle block gave (internal; recorded
+      // as the order's sale savings, never changes the charge).
+      sale_bundle_savings_ngn: bundleSaleSavingsNgn.gt(money(0))
+        ? toCurrencyString(bundleSaleSavingsNgn)
         : undefined,
       client_idempotency_key: input.client_idempotency_key,
       utm_source: input.utm?.utm_source || null,

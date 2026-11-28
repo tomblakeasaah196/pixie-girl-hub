@@ -249,6 +249,10 @@ export const getBundles = (ctx?: ApiContext) =>
       discount_value?: string | number | null;
       bundle_price_ngn?: string;
       hero_image_url?: string;
+      /** Live sale (temporary discount) bundle-block reduction — item-priced
+       *  bundles only; see home-content applyBundleSaleReduction. */
+      sale_reduction_type?: "percentage" | "amount" | null;
+      sale_reduction_value?: string | number | null;
       components?: {
         name?: string;
         slug?: string;

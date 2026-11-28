@@ -12,6 +12,9 @@
 
 const { money } = require("../../../utils/money");
 const { AppError } = require("../../../utils/errors");
+const {
+  applyBundleSaleReduction,
+} = require("../../catalogue/temporary-discount.math");
 
 function isComponentOf(components) {
   return (b) =>
@@ -63,7 +66,20 @@ function assertBundleComplete(bundle, built) {
  * @param {(args: object) => import('decimal.js').Decimal} args.quantityBundleDiscount
  * @returns {import('decimal.js').Decimal}
  */
-function computeBundleDiscount({
+function computeBundleDiscount(args) {
+  return bundleDiscountParts(args).total;
+}
+
+/**
+ * The bundle discount split into the bundle's OWN discount and the part the
+ * live sale's bundle block adds on top (temporary-discount: item-priced
+ * bundles carry `sale_reduction_type/value`; a flat ₦ amount comes off once).
+ *
+ * @returns {{ own: import('decimal.js').Decimal,
+ *             sale: import('decimal.js').Decimal,
+ *             total: import('decimal.js').Decimal }}
+ */
+function bundleDiscountParts({
   bundle,
   built,
   preNetByIdx,
@@ -75,6 +91,12 @@ function computeBundleDiscount({
     (s, b, idx) => (isComponent(b) ? s.plus(preNetByIdx[idx]) : s),
     money(0),
   );
+  // Units of the bundle's items on the order — "₦ off EACH unit" for
+  // amount_off (owner directive, same as the website's computeBundleEconomics).
+  const compUnits = built.reduce(
+    (n, b) => (isComponent(b) ? n + (Number(b.li.quantity) || 0) : n),
+    0,
+  );
   let d = money(0);
   if (bundle.pricing_model === "fixed_bundle_price") {
     const price = money(bundle.bundle_price_ngn || 0);
@@ -82,7 +104,10 @@ function computeBundleDiscount({
   } else if (bundle.pricing_model === "pct_off") {
     d = compSubtotal.times(money(bundle.discount_value || 0));
   } else if (bundle.pricing_model === "amount_off") {
-    d = money(bundle.discount_value || 0);
+    // ₦ off EACH unit of the bundle's items (owner directive — the website,
+    // campaigns and the Catalogue preview all price it this way; this path
+    // used to take it off once).
+    d = money(bundle.discount_value || 0).times(Math.max(1, compUnits));
     if (d.gt(compSubtotal)) d = compSubtotal;
   } else if (
     bundle.pricing_model === "buy_x_get_y" ||
@@ -106,7 +131,16 @@ function computeBundleDiscount({
       component_subtotal_ngn: compSubtotal,
     });
   }
-  return d;
+  if (d.gt(compSubtotal)) d = compSubtotal;
+  if (d.lt(0)) d = money(0);
+  // The live sale's bundle block (item-priced bundles only), on what is left.
+  const sale = applyBundleSaleReduction(compSubtotal.minus(d), bundle);
+  return { own: d, sale: sale.reduction, total: d.plus(sale.reduction) };
 }
 
-module.exports = { assertBundleComplete, computeBundleDiscount };
+module.exports = {
+  assertBundleComplete,
+  computeBundleDiscount,
+  bundleDiscountParts,
+  isComponentOf,
+};

@@ -1,0 +1,142 @@
+-- ============================================================
+-- TEMPLATE 000103 — Temporary discount v2: a REAL sale (₦ + $)
+-- Pixie Girl Hub · JBS Praxis · Catalogue → Styled tab → Temporary discount
+--
+-- Substitute {{BUSINESS}} with the brand schema (pixiegirl / faitlynhair).
+-- Applied to NEW brands by bootstrap and to EXISTING brands by migration
+-- 000399. The sentinel is the FIRST CREATE TABLE below —
+-- catalogue_temporary_discount_items — and every statement is idempotent, so a
+-- repair pass that re-runs the file is a clean no-op.
+--
+-- WHY (owner, Nov 2026): "I reduce 20000 off every item and it reduces the
+-- price in catalogue both Naira and dollar and it does so everywhere. Paylink,
+-- website, everywhere. If it is for 10 days it does so for 10 days. From start
+-- day to end day and after that everything becomes normal again."
+--
+-- v1 (template 000102) only rewrote the USD columns and kept the prior values
+-- as one JSON blob per run. v2 writes the website + POS selling prices in ₦ AND
+-- $, and records every value it changed as a ROW here (before → after) so:
+--
+--   · the end-of-sale restore is set-based and EDIT-SAFE: a value is put back
+--     only while it still holds the sale price the run wrote — a price staff
+--     changed during the sale is theirs and is left alone (counted as a
+--     "kept edit" on the run);
+--   · every bundle-pricing path can read a component's PRE-SALE price with one
+--     indexed lookup (bundles are priced by the bundle block, never by the
+--     sale cutting their items a second time).
+--
+-- It also adds: a 'scheduled' status (a sale whose start date is in the
+-- future), the bundle block (none / same / own reduction), and the per-order
+-- sale record (which sale an order was placed under, the pre-sale unit price
+-- of each line, and the total the customer saved).
+-- ============================================================
+
+-- ── 1. Every value a v2 run changed (SENTINEL — first CREATE TABLE) ──
+-- One row per (run, section, row, column). `before_value` is what the shelf
+-- said before the sale; `after_value` is what the sale wrote. NUMERIC with no
+-- scale on purpose: the restore must give back the exact stored value.
+CREATE TABLE IF NOT EXISTS {{BUSINESS}}.catalogue_temporary_discount_items (
+  discount_id   UUID     NOT NULL
+                  REFERENCES {{BUSINESS}}.catalogue_temporary_discounts (discount_id)
+                  ON DELETE CASCADE,
+  section       TEXT     NOT NULL
+                  CHECK (section IN ('variants','styled','styled_variants','bundles','services')),
+  pk            UUID     NOT NULL,
+  col           TEXT     NOT NULL,
+  before_value  NUMERIC,
+  after_value   NUMERIC,
+  PRIMARY KEY (discount_id, section, pk, col)
+);
+
+-- The pre-sale lookup every bundle path makes: (section, pk, col) → run.
+CREATE INDEX IF NOT EXISTS idx_{{BUSINESS}}_temp_discount_items_lookup
+  ON {{BUSINESS}}.catalogue_temporary_discount_items (section, pk, col);
+
+-- ── 2. The run row learns v2 ─────────────────────────────────
+ALTER TABLE {{BUSINESS}}.catalogue_temporary_discounts
+  -- 1 = legacy USD-only run (JSON snapshot); 2 = ₦+$ run (items table).
+  ADD COLUMN IF NOT EXISTS snapshot_version  SMALLINT NOT NULL DEFAULT 1,
+  -- When the prices actually changed (applied_at is when the owner clicked).
+  ADD COLUMN IF NOT EXISTS started_at        TIMESTAMPTZ,
+  -- Bundle block: 'none' = bundles keep their normal price (default),
+  -- 'same' = the same reduction once per bundle, 'own' = bundle_* below.
+  ADD COLUMN IF NOT EXISTS bundle_mode       TEXT NOT NULL DEFAULT 'none',
+  ADD COLUMN IF NOT EXISTS bundle_discount_type TEXT,
+  ADD COLUMN IF NOT EXISTS bundle_value      NUMERIC(14,2),
+  -- Values staff changed during the sale that the restore therefore kept.
+  ADD COLUMN IF NOT EXISTS kept_edits        INTEGER NOT NULL DEFAULT 0,
+  -- Prices the sale took below their minimum price (owner: ignore the floor,
+  -- but say so).
+  ADD COLUMN IF NOT EXISTS below_floor_count INTEGER NOT NULL DEFAULT 0;
+
+-- The ₦/$ rate is informational in v2 ($ follows ₦ proportionally), so a
+-- brand without a configured rate can still run a Naira sale.
+ALTER TABLE {{BUSINESS}}.catalogue_temporary_discounts
+  ALTER COLUMN fx_rate DROP NOT NULL;
+
+ALTER TABLE {{BUSINESS}}.catalogue_temporary_discounts
+  DROP CONSTRAINT IF EXISTS catalogue_temporary_discounts_status_check;
+ALTER TABLE {{BUSINESS}}.catalogue_temporary_discounts
+  ADD CONSTRAINT catalogue_temporary_discounts_status_check
+  CHECK (status IN ('scheduled','active','ended','undone'));
+
+ALTER TABLE {{BUSINESS}}.catalogue_temporary_discounts
+  DROP CONSTRAINT IF EXISTS catalogue_temporary_discounts_bundle_mode_check;
+ALTER TABLE {{BUSINESS}}.catalogue_temporary_discounts
+  ADD CONSTRAINT catalogue_temporary_discounts_bundle_mode_check
+  CHECK (bundle_mode IN ('none','same','own'));
+
+ALTER TABLE {{BUSINESS}}.catalogue_temporary_discounts
+  DROP CONSTRAINT IF EXISTS catalogue_temporary_discounts_bundle_own_check;
+ALTER TABLE {{BUSINESS}}.catalogue_temporary_discounts
+  ADD CONSTRAINT catalogue_temporary_discounts_bundle_own_check
+  CHECK (
+    -- IS NOT NULL first: a CHECK that evaluates to NULL passes, so a
+    -- missing type/value must make the whole branch FALSE, not unknown.
+    bundle_mode <> 'own'
+    OR (bundle_discount_type IS NOT NULL
+        AND bundle_value IS NOT NULL
+        AND bundle_discount_type IN ('percentage','amount')
+        AND bundle_value > 0
+        AND (bundle_discount_type = 'amount' OR bundle_value < 100))
+  );
+
+-- At most ONE open sale per brand: a scheduled one and a live one can never
+-- coexist (they would both own the same price columns). The index expression
+-- is constant-true over the rows it covers, so a second open row collides.
+CREATE UNIQUE INDEX IF NOT EXISTS uq_{{BUSINESS}}_temporary_discounts_open
+  ON {{BUSINESS}}.catalogue_temporary_discounts ((status IN ('scheduled','active')))
+  WHERE status IN ('scheduled','active');
+
+-- The sweep's start query: scheduled sales whose start has arrived.
+CREATE INDEX IF NOT EXISTS idx_{{BUSINESS}}_temporary_discounts_starts
+  ON {{BUSINESS}}.catalogue_temporary_discounts (period_start)
+  WHERE status = 'scheduled';
+
+-- ── 3. The sale record on every order ────────────────────────
+-- Which sale the order was placed under, and what the customer saved (the
+-- Sales → Sale Events report reads these; nothing recomputes history).
+ALTER TABLE {{BUSINESS}}.sales_orders
+  ADD COLUMN IF NOT EXISTS temporary_discount_id UUID
+    REFERENCES {{BUSINESS}}.catalogue_temporary_discounts (discount_id)
+    ON DELETE SET NULL,
+  ADD COLUMN IF NOT EXISTS sale_savings_ngn NUMERIC(14,2) NOT NULL DEFAULT 0;
+
+CREATE INDEX IF NOT EXISTS idx_{{BUSINESS}}_sales_orders_temp_discount
+  ON {{BUSINESS}}.sales_orders (temporary_discount_id)
+  WHERE temporary_discount_id IS NOT NULL;
+
+-- The line's list price before the sale (NULL when the line was not priced
+-- off a sale price), and the catalogue bundle a component line was sold in.
+ALTER TABLE {{BUSINESS}}.sales_order_lines
+  ADD COLUMN IF NOT EXISTS presale_unit_price_ngn NUMERIC(14,2),
+  ADD COLUMN IF NOT EXISTS bundle_offer_id UUID
+    REFERENCES {{BUSINESS}}.bundle_offers (bundle_id) ON DELETE SET NULL;
+
+-- ============================================================
+-- Verify (after substitution):
+--   SELECT to_regclass('{{BUSINESS}}.catalogue_temporary_discount_items');  -- not null
+--   SELECT column_name FROM information_schema.columns
+--    WHERE table_schema = '{{BUSINESS}}' AND table_name = 'sales_orders'
+--      AND column_name IN ('temporary_discount_id','sale_savings_ngn');     -- 2 rows
+-- ============================================================

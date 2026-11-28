@@ -72,6 +72,11 @@ const MANIFEST = [
   // exactly these terms, so Praxis needs the semantics (Outstanding Balance vs
   // Partially Paid vs Cash Collected vs Order Value) and where each lives.
   { file: "SALES_COLLECTIONS_AND_CASH_KPI.md", type: "product_description" },
+  // Temporary discount = a real site-wide sale: ₦ + $ website/POS prices for a
+  // period, scheduled start, edit-safe end, and the Bundles block (bundles are
+  // never discounted twice). Staff ask "how do I run a sale / will bundles get
+  // it twice / why didn't my price change go back?", so Praxis needs the rules.
+  { file: "TEMPORARY_DISCOUNT.md", type: "product_description" },
 ];
 
 // A hand-written orientation chunk so the model always has the big picture even

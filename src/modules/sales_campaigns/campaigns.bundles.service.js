@@ -26,6 +26,7 @@ const events = require("./campaigns.events");
 const { audit } = require("../../middleware/audit");
 const { transaction } = require("../../config/database");
 const { NotFoundError } = require("../../utils/errors");
+const { applyBundleSaleReduction } = require("../catalogue/temporary-discount.math");
 
 /**
  * Resolve a campaign bundle's price LIVE from its source Catalogue offer's
@@ -71,6 +72,23 @@ function liveBundlePriceFromSource(src, componentSubtotal, totalUnits) {
       // buy_x_get_y / tiered_qty need per-line context — no single price here.
       return null;
   }
+}
+
+/**
+ * The live sale's bundle-block reduction on a campaign bundle price (PURE).
+ * `src` is a campaign↔bundle link row carrying sale_reduction_type/value
+ * (temporary-discount.sql bundleSaleCols): set only on ITEM-PRICED bundles
+ * while a sale runs. A flat ₦ amount comes off once per bundle and never takes
+ * it to zero. Returns the price unchanged when there is nothing to apply.
+ *
+ * @param {number|null} price
+ * @param {object|null} src
+ * @returns {number|null}
+ */
+function withBundleSaleReduction(price, src) {
+  if (price === null || price === undefined) return price;
+  const out = applyBundleSaleReduction(price, src);
+  return Number(out.price.toFixed(2));
 }
 
 /**
@@ -290,6 +308,9 @@ async function listCampaignBundles({ brand, campaign_id }) {
       }
       // A campaign price may only ever DISCOUNT, never inflate above the parts.
       bundlePrice = Math.min(bundlePrice, totalRetail);
+      // The live sale's bundle block (item-priced bundles only — a fixed-price
+      // bundle's own price was already written by the sale), once per bundle.
+      bundlePrice = withBundleSaleReduction(bundlePrice, b);
       const savings = Math.max(0, totalRetail - bundlePrice);
       // Per-size prices: the discounted-at-S bundle price plus each size's
       // brand premium applied to every wig in the bundle (S premium = 0, so the
@@ -589,5 +610,6 @@ module.exports = {
   promoteContactToAmbassador,
   demoteAmbassador,
   liveBundlePriceFromSource,
+  withBundleSaleReduction,
   bundleSizePrice,
 };

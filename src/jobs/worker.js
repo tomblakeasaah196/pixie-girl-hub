@@ -426,12 +426,13 @@ async function startWorkers() {
   // it does, DMs, app-reply echoes, ticks or badges silently stop syncing.
   scheduleCron("ig-echo-watchdog", "40 * * * *", runIgEchoSubscriptionWatchdog);
   scheduleCron("soft-fk-reconciliation", "0 3 * * *", runSoftFkReconciliation);
-  // Every 5 minutes — end any temporary discount whose period has closed and
-  // restore the snapshotted sale prices. The read path also reverts lazily, so
-  // this is the backstop that stops the DATABASE carrying a dead sale.
+  // Every minute — start any scheduled sale whose start date has arrived, and
+  // end any sale whose period has closed (restoring the pre-sale prices). The
+  // status read also settles both lazily; this is what makes a sale go live
+  // (and stop) on the dot without anyone opening the Hub.
   scheduleCron(
     "temporary-discount-expiry",
-    "*/5 * * * *",
+    "* * * * *",
     require("./schedulers/temporary-discount").runTemporaryDiscountSweep,
   );
   // Daily 03:30 — purge catalogue Trash past its 15-day grace window.

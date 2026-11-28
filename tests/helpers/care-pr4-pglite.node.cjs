@@ -32,6 +32,10 @@ async function addPr4Tables() {
       product_id uuid, category_id uuid, include_exclude text NOT NULL,
       campaign_price_ngn numeric, display_order smallint NOT NULL DEFAULT 0
     );
+    -- The shared fixture stubs bundle_offers (FK target of the temporary-
+    -- discount order record, template 000103); this suite needs the real
+    -- campaign columns, so it replaces the stub.
+    DROP TABLE IF EXISTS pixiegirl.bundle_offers CASCADE;
     CREATE TABLE pixiegirl.bundle_offers (
       bundle_id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
       bundle_code text NOT NULL UNIQUE, display_name text NOT NULL,

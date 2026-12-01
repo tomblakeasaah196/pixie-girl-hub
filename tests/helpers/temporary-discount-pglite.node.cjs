@@ -55,7 +55,10 @@ async function db({ v2 = true } = {}) {
   const pg = new PGlite();
   await pg.exec(FIXTURE);
   await pg.exec(render(T102));
-  if (v2) await pg.exec(render(T103));
+  if (v2) {
+    await pg.exec(render(T103));
+    await pg.exec(render(read("migrations/template/000106_business_temporary_discount_services.sql.template")));
+  }
   return pg;
 }
 

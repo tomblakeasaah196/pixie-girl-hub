@@ -217,6 +217,27 @@ function bundleReductionFor(run) {
 }
 
 /**
+ * The services block's reduction for a run: what services get during the sale.
+ * Services are NOT discounted unless the owner says so (owner, Dec 2026:
+ * "the services are being considered when it is not supposed to be").
+ * 'none' (the default) → null, 'same' → the sale's own reduction, 'own' →
+ * the block's own percentage or ₦ amount. Covers the Service Catalogue AND
+ * product variants of a product typed 'service' (installation/maintenance).
+ *
+ * @param {{service_mode?:string, discount_type:string, value:number|string,
+ *          service_discount_type?:string|null, service_value?:number|string|null}} run
+ * @returns {Reduction|null}
+ */
+function serviceReductionFor(run) {
+  if (!run) return null;
+  if (run.service_mode === "same")
+    return { type: run.discount_type, value: Number(run.value) };
+  if (run.service_mode === "own" && run.service_discount_type && isNum(run.service_value))
+    return { type: run.service_discount_type, value: Number(run.service_value) };
+  return null;
+}
+
+/**
  * Apply the live sale's bundle reduction to an item-priced bundle's price
  * (after the bundle's own discount). A flat ₦ amount comes off ONCE per bundle
  * (owner decision) and never takes it to zero. Rows carry the reduction as
@@ -245,5 +266,6 @@ module.exports = {
   compareAtFor,
   planSection,
   bundleReductionFor,
+  serviceReductionFor,
   applyBundleSaleReduction,
 };

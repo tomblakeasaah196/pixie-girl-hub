@@ -35,7 +35,7 @@ CREATE TABLE shared.users (user_id uuid PRIMARY KEY, email text);
 CREATE FUNCTION shared.fn_set_updated_at() RETURNS trigger AS $$
 BEGIN NEW.updated_at = now(); RETURN NEW; END; $$ LANGUAGE plpgsql;
 
-CREATE TABLE ${B}.products (product_id uuid PRIMARY KEY, name text, catalogue_role text NOT NULL DEFAULT 'base');
+CREATE TABLE ${B}.products (product_id uuid PRIMARY KEY, name text, catalogue_role text NOT NULL DEFAULT 'base', product_type text NOT NULL DEFAULT 'physical');
 CREATE TABLE ${B}.product_variants (
   variant_id uuid PRIMARY KEY, product_id uuid REFERENCES ${B}.products(product_id),
   price_storefront_ngn numeric(14,2), price_storefront_usd numeric(14,2),
@@ -110,6 +110,7 @@ async function seed(pg) {
   await pg.exec(FIXTURE);
   await pg.exec(T102.replaceAll("{{BUSINESS}}", B));
   await pg.exec(T103.replaceAll("{{BUSINESS}}", B));
+  await pg.exec(read("migrations/template/000106_business_temporary_discount_services.sql.template").replaceAll("{{BUSINESS}}", B));
   await pg.exec(`
     INSERT INTO ${B}.catalogue_config (singleton, usd_fx_rate) VALUES (true, ${FX});
     INSERT INTO ${B}.catalogue_usd_reprice_runs (rate, rounding, applied_at) VALUES

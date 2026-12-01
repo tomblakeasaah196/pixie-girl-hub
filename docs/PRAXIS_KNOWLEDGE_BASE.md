@@ -1158,8 +1158,8 @@ Girl only, while switched on in Config) · **Categories** · **Collections** ·
 - *Run a site-wide sale / take ₦20,000 (or 10%) off everything for a few days?*
   Catalogue → **Styled** → **Temporary discount** (`/catalogue`, Styled tab
   toolbar). Pick the **Sale period** (start + end date), the **Reduction**
-  (**Percentage off** or **Flat ₦ amount off** each item) and the **Bundles**
-  setting, press **Preview**, tick the confirmation, then **Start sale now**
+  (**Percentage off** or **Flat ₦ amount off** each item), the **Bundles**
+  setting and the **Services** setting, press **Preview**, tick the confirmation, then **Start sale now**
   (start date today) or **Schedule sale** (a future start date — nothing
   changes until that day). For the whole period every **website and POS
   price drops in ₦ and $** — the website, cart, checkout, pay links, WhatsApp/
@@ -1177,6 +1177,15 @@ Girl only, while switched on in Config) · **Categories** · **Collections** ·
   % or ₦ amount (once per bundle). Either way a bundle's items are always priced
   at their normal (pre-sale) price inside the bundle — on the website, campaign
   pages, order links and Quick Sale alike — so a bundle is never cut twice.
+- *Does a site-wide sale discount services (installation, maintenance, wig
+  revamp, bleach knots…)?* Not unless you say so. In the Temporary discount's
+  **Services** setting services **keep their normal price** by default (**Keep
+  service prices**); choose **Same reduction** to give them the sale's
+  reduction, or **Their own reduction** for a different % or ₦ amount. "Services"
+  means both the Service Catalogue and any product whose type is **Service**.
+  The Preview shows how many services change, and the open sale's card says how
+  services are priced. Orders already placed are never repriced — to correct
+  one, use **Change Order** on it.
 - *Extend a sale, end it early, or cancel a scheduled one?* Catalogue → Styled →
   **Temporary discount** shows the open sale: **Change the end date** → **Save
   end date** (longer or shorter), or **End now and restore prices** (a

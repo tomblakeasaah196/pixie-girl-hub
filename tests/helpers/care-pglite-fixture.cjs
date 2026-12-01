@@ -45,6 +45,7 @@ const T99 = fs.readFileSync(path.resolve(__dirname, "../../migrations/template/0
 // catalogue doesn't otherwise need are stubbed in TEMP_SALE_DEPS.
 const T102 = fs.readFileSync(path.resolve(__dirname, "../../migrations/template/000102_business_temporary_discount.sql.template"), "utf8");
 const T103 = fs.readFileSync(path.resolve(__dirname, "../../migrations/template/000103_business_temporary_discount_v2.sql.template"), "utf8");
+const T106 = fs.readFileSync(path.resolve(__dirname, "../../migrations/template/000106_business_temporary_discount_services.sql.template"), "utf8");
 const TEMP_SALE_DEPS = (B) => `
 CREATE TABLE IF NOT EXISTS shared.users (user_id uuid PRIMARY KEY, email text);
 CREATE TABLE IF NOT EXISTS ${B}.bundle_offers (
@@ -518,6 +519,7 @@ async function boot() {
     await db.exec(TEMP_SALE_DEPS(brand));
     await db.exec(T102.replace(/\{\{BUSINESS\}\}/g, brand));
     await db.exec(T103.replace(/\{\{BUSINESS\}\}/g, brand));
+    await db.exec(T106.replace(/\{\{BUSINESS\}\}/g, brand));
     await db.query(
       `INSERT INTO shared.document_numbering (business, document_type, prefix, padding, next_number)
        VALUES ($1,'sales_order',$2,4,1), ($1,'stock_movement',$3,4,1)`,

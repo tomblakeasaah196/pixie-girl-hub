@@ -73,6 +73,7 @@ before(async () => {
   await pg.exec(FIXTURE);
   await pg.exec(read("migrations/template/000102_business_temporary_discount.sql.template").replaceAll("{{BUSINESS}}", B));
   await pg.exec(read("migrations/template/000103_business_temporary_discount_v2.sql.template").replaceAll("{{BUSINESS}}", B));
+  await pg.exec(read("migrations/template/000106_business_temporary_discount_services.sql.template").replaceAll("{{BUSINESS}}", B));
   await pg.exec(read("migrations/template/000104_business_temporary_discount_announce.sql.template").replaceAll("{{BUSINESS}}", B));
   const { rows } = await pg.query(
     `INSERT INTO ${B}.catalogue_temporary_discounts

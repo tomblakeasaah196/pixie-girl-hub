@@ -156,6 +156,29 @@ describe("planSection — exactly what a sale writes", () => {
   });
 });
 
+describe("services block", () => {
+  test("serviceReductionFor: none (default) / same / own", () => {
+    expect(math.serviceReductionFor({ discount_type: "amount", value: 20000 })).toBeNull();
+    expect(math.serviceReductionFor({ service_mode: "none", discount_type: "amount", value: 20000 })).toBeNull();
+    expect(math.serviceReductionFor({ service_mode: "same", discount_type: "amount", value: 20000 })).toEqual(
+      amt(20000),
+    );
+    expect(
+      math.serviceReductionFor({
+        service_mode: "own",
+        discount_type: "amount",
+        value: 20000,
+        service_discount_type: "percentage",
+        service_value: "10",
+      }),
+    ).toEqual({ type: "percentage", value: 10 });
+    // 'own' without its value falls back to keeping the price.
+    expect(
+      math.serviceReductionFor({ service_mode: "own", discount_type: "amount", value: 20000, service_discount_type: "amount" }),
+    ).toBeNull();
+  });
+});
+
 describe("bundle block", () => {
   test("bundleReductionFor: none / same / own", () => {
     expect(math.bundleReductionFor({ bundle_mode: "none", discount_type: "amount", value: 20000 })).toBeNull();
@@ -232,6 +255,23 @@ describe("validation", () => {
   test("defaults the bundle block to 'none' (bundles keep their normal price)", () => {
     const v = previewSchema.parse(base);
     expect(v.bundle_mode).toBe("none");
+  });
+
+  test("defaults the services block to 'none' (services keep their normal price)", () => {
+    const v = previewSchema.parse(base);
+    expect(v.service_mode).toBe("none");
+  });
+
+  test("services 'own' needs a type and a value; a services percentage must be below 100", () => {
+    expect(() => previewSchema.parse({ ...base, service_mode: "own" })).toThrow();
+    expect(() =>
+      previewSchema.parse({ ...base, service_mode: "own", service_discount_type: "percentage", service_value: 100 }),
+    ).toThrow();
+    expect(() => previewSchema.parse({ ...base, service_mode: "sometimes" })).toThrow();
+    expect(
+      previewSchema.parse({ ...base, service_mode: "own", service_discount_type: "percentage", service_value: 10 })
+        .service_value,
+    ).toBe(10);
   });
 
   test("'own' needs a type and a value; a bundle percentage must be below 100", () => {

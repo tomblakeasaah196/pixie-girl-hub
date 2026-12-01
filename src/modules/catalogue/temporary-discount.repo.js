@@ -26,7 +26,13 @@
 
 const { ex } = require("../../config/database");
 const { assertBrand: brandSchema } = require("../../config/brands");
-const { SECTIONS, SECTION_BY_KEY, sectionCols, tableRef } = require("./temporary-discount.sql");
+const {
+  SECTIONS,
+  SECTION_BY_KEY,
+  sectionCols,
+  tableRef,
+  serviceVariantExpr,
+} = require("./temporary-discount.sql");
 
 /** The SQL runner every query goes through (see setQueryRunner). Defaults to
  *  config/database#ex, which joins the caller's transaction when given a
@@ -59,6 +65,11 @@ async function loadSection({ client, brand, def, lock = false }) {
   }
   let floorSel = "NULL::numeric AS min_price_ngn";
   let join = "";
+  // Service-typed variants are priced by the services block (the service
+  // plans them apart from the products); every other section says false.
+  const serviceSel = def.hasServiceRows
+    ? `${serviceVariantExpr(brand, "t")} AS is_service`
+    : `${def.service ? "true" : "false"} AS is_service`;
   if (def.floor) {
     floorSel = `t.${def.floor} AS min_price_ngn`;
   } else if (def.key === "styled") {
@@ -67,7 +78,7 @@ async function loadSection({ client, brand, def, lock = false }) {
     join = `LEFT JOIN ${brandSchema(brand)}.product_variants bv ON bv.variant_id = t.base_variant_id`;
   }
   const { rows } = await runner(client)(
-    `SELECT t.${def.pk}::text AS pk, ${cols}, ${floorSel}
+    `SELECT t.${def.pk}::text AS pk, ${cols}, ${floorSel}, ${serviceSel}
        FROM ${tableRef(brand, def)} t
        ${join}
       WHERE ${where.join(" AND ")}
@@ -77,23 +88,32 @@ async function loadSection({ client, brand, def, lock = false }) {
   return rows;
 }
 
-/** Row counts per section (what a sale could touch at most). */
+/**
+ * Row counts per section (what a sale could touch at most). Service-typed
+ * product variants are counted apart, as `service_products` — the services
+ * block prices them, not the main reduction.
+ */
 async function sectionCounts({ client, brand }) {
   const out = {};
   let total = 0;
   for (const def of SECTIONS) {
     const params = [];
-    const where = [`(${def.prices.map((p) => `${p.ngn} IS NOT NULL`).join(" OR ")})`];
-    if (def.where) where.push(def.where);
+    const where = [`(${def.prices.map((p) => `t.${p.ngn} IS NOT NULL`).join(" OR ")})`];
+    if (def.where) where.push(`t.${def.where}`);
     if (def.brandScoped) {
       params.push(brand);
-      where.push(`business = $${params.length}`);
+      where.push(`t.business = $${params.length}`);
     }
+    const svc = def.hasServiceRows
+      ? `count(*) FILTER (WHERE ${serviceVariantExpr(brand, "t")})::int`
+      : "0";
     const { rows } = await runner(client)(
-      `SELECT count(*)::int AS n FROM ${tableRef(brand, def)} WHERE ${where.join(" AND ")}`,
+      `SELECT count(*)::int AS n, ${svc} AS svc
+         FROM ${tableRef(brand, def)} t WHERE ${where.join(" AND ")}`,
       params,
     );
-    out[def.key] = rows[0].n;
+    out[def.key] = rows[0].n - (rows[0].svc || 0);
+    if (def.hasServiceRows) out.service_products = rows[0].svc || 0;
     total += rows[0].n;
   }
   out.total = total;
@@ -241,6 +261,7 @@ const RUN_COLS = `d.discount_id, d.discount_type, d.value, d.rounding, d.fx_rate
   d.styled_ids, d.period_start, d.period_end, d.rows_changed, d.counts,
   d.status, d.revert_reason, d.reverted_at, d.applied_at, d.started_at,
   d.snapshot_version, d.bundle_mode, d.bundle_discount_type, d.bundle_value,
+  d.service_mode, d.service_discount_type, d.service_value,
   d.kept_edits, d.below_floor_count`;
 
 /** Insert a v2 run — 'scheduled' (future start) or 'active' (starts now). */
@@ -257,15 +278,19 @@ async function insertRun({
   bundle_mode,
   bundle_discount_type,
   bundle_value,
+  service_mode,
+  service_discount_type,
+  service_value,
   applied_by,
 }) {
   const { rows } = await runner(client)(
     `INSERT INTO ${runsTable(brand)}
        (status, snapshot_version, discount_type, value, rounding, fx_rate, scope,
         period_start, period_end, bundle_mode, bundle_discount_type, bundle_value,
-        applied_by, snapshot, counts)
+        applied_by, snapshot, counts,
+        service_mode, service_discount_type, service_value)
      VALUES ($1, 2, $2, $3, $4, $5, $6::jsonb, $7, $8, $9, $10, $11, $12,
-             '[]'::jsonb, '{}'::jsonb)
+             '[]'::jsonb, '{}'::jsonb, $13, $14, $15)
      RETURNING discount_id, applied_at`,
     [
       status,
@@ -280,6 +305,9 @@ async function insertRun({
       bundle_mode === "own" ? bundle_discount_type : null,
       bundle_mode === "own" ? Number(bundle_value) : null,
       applied_by || null,
+      service_mode || "none",
+      service_mode === "own" ? service_discount_type : null,
+      service_mode === "own" ? Number(service_value) : null,
     ],
   );
   return rows[0];
@@ -452,7 +480,8 @@ async function liveItemValues({ client, brand, keys }) {
 async function publicLiveSale({ client, brand }) {
   const { rows } = await runner(client)(
     `SELECT discount_type, value, period_start, period_end, started_at,
-            bundle_mode, bundle_discount_type, bundle_value
+            bundle_mode, bundle_discount_type, bundle_value,
+            service_mode, service_discount_type, service_value
        FROM ${runsTable(brand)}
       WHERE status = 'active' AND snapshot_version >= 2 AND period_end > now()
       LIMIT 1`,

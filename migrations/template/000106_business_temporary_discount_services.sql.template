@@ -1,0 +1,55 @@
+-- ============================================================
+-- TEMPLATE 000106 — Temporary discount: the SERVICES block
+-- Pixie Girl Hub · Catalogue → Styled tab → Temporary discount
+--
+-- Substitute {{BUSINESS}} with the brand schema (pixiegirl / faitlynhair).
+-- Applied to NEW brands by bootstrap and to EXISTING brands by migration
+-- 000402 (which also restores service prices on a sale that is live when it
+-- deploys). No CREATE TABLE, so repair-business-schema re-runs it on every
+-- pass — every statement is idempotent (ADD COLUMN IF NOT EXISTS, constraints
+-- dropped before they are re-added).
+--
+-- WHY (owner, Dec 2026): "the services are being considered when it is not
+-- supposed to be". A sale used to cut services along with the products. Now
+-- services — the Service Catalogue (shared.service_offerings: revamp, bleach
+-- knots, custom style…) AND product variants of a product typed 'service'
+-- (installation, maintenance) — are priced by their own block, like bundles:
+--
+--   'none' (default) — services keep their normal price
+--   'same'           — services get the sale's own reduction
+--   'own'            — services get service_discount_type / service_value
+-- ============================================================
+
+ALTER TABLE {{BUSINESS}}.catalogue_temporary_discounts
+  ADD COLUMN IF NOT EXISTS service_mode          TEXT NOT NULL DEFAULT 'none',
+  ADD COLUMN IF NOT EXISTS service_discount_type TEXT,
+  ADD COLUMN IF NOT EXISTS service_value         NUMERIC(14,2);
+
+ALTER TABLE {{BUSINESS}}.catalogue_temporary_discounts
+  DROP CONSTRAINT IF EXISTS catalogue_temporary_discounts_service_mode_check;
+ALTER TABLE {{BUSINESS}}.catalogue_temporary_discounts
+  ADD CONSTRAINT catalogue_temporary_discounts_service_mode_check
+  CHECK (service_mode IN ('none','same','own'));
+
+ALTER TABLE {{BUSINESS}}.catalogue_temporary_discounts
+  DROP CONSTRAINT IF EXISTS catalogue_temporary_discounts_service_own_check;
+ALTER TABLE {{BUSINESS}}.catalogue_temporary_discounts
+  ADD CONSTRAINT catalogue_temporary_discounts_service_own_check
+  CHECK (
+    -- IS NOT NULL first: a CHECK that evaluates to NULL passes, so a missing
+    -- type/value must make the whole branch FALSE, not unknown.
+    service_mode <> 'own'
+    OR (service_discount_type IS NOT NULL
+        AND service_value IS NOT NULL
+        AND service_discount_type IN ('percentage','amount')
+        AND service_value > 0
+        AND (service_discount_type = 'amount' OR service_value < 100))
+  );
+
+-- ============================================================
+-- Verify (after substitution):
+--   SELECT column_name FROM information_schema.columns
+--    WHERE table_schema = '{{BUSINESS}}'
+--      AND table_name = 'catalogue_temporary_discounts'
+--      AND column_name LIKE 'service_%';                       -- 3 rows
+-- ============================================================

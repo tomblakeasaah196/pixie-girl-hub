@@ -23,7 +23,9 @@
  *
  * Website + POS price lists only (wholesale/partner untouched); the margin
  * floor is deliberately not enforced, only counted (owner decisions). Bundles
- * follow the bundle block — see temporary-discount.math.
+ * follow the bundle block — see temporary-discount.math. Services (the Service
+ * Catalogue and products typed 'service') follow the SERVICES block and keep
+ * their price by default (owner, Dec 2026) — see serviceReductionFor.
  *
  * One open sale per brand — enforced by a partial unique index, so two
  * simultaneous Applies cannot both win.
@@ -72,15 +74,53 @@ function toDto(row) {
     bundle_mode: row.bundle_mode || "none",
     bundle_discount_type: row.bundle_discount_type || null,
     bundle_value: num(row.bundle_value),
+    service_mode: row.service_mode || "none",
+    service_discount_type: row.service_discount_type || null,
+    service_value: num(row.service_value),
     kept_edits: Number(row.kept_edits || 0),
     below_floor_count: Number(row.below_floor_count || 0),
   };
 }
 
-/** The reduction every section gets under a run (bundles: the bundle block). */
+/**
+ * The reduction every section gets under a run: products the sale's own,
+ * bundles the bundle block, services the services block.
+ */
 function reductionsFor(run) {
   const main = { type: run.discount_type, value: Number(run.value) };
-  return { main, bundle: math.bundleReductionFor(run) };
+  return {
+    main,
+    bundle: math.bundleReductionFor(run),
+    service: math.serviceReductionFor(run),
+  };
+}
+
+const EMPTY_PLAN = { items: [], rows_changed: 0, excluded: 0, below_floor: 0 };
+
+/** One section's plan, from its rows split into products and services. */
+function planRows(def, rows, { main, bundle, service }, rounding) {
+  if (def.bundle) {
+    const plan = math.planSection(def, rows, bundle, rounding);
+    return { plan, products: plan.rows_changed, services: 0 };
+  }
+  if (def.service) {
+    const plan = math.planSection(def, rows, service, rounding);
+    return { plan, products: 0, services: plan.rows_changed };
+  }
+  const goods = rows.filter((r) => !r.is_service);
+  const svc = rows.filter((r) => r.is_service);
+  const a = main ? math.planSection(def, goods, main, rounding) : EMPTY_PLAN;
+  const b = svc.length && service ? math.planSection(def, svc, service, rounding) : EMPTY_PLAN;
+  return {
+    plan: {
+      items: a.items.concat(b.items),
+      rows_changed: a.rows_changed + b.rows_changed,
+      excluded: a.excluded + b.excluded,
+      below_floor: a.below_floor + b.below_floor,
+    },
+    products: a.rows_changed,
+    services: b.rows_changed,
+  };
 }
 
 /**
@@ -89,22 +129,28 @@ function reductionsFor(run) {
  *                    rows_changed: number, excluded: number, below_floor: number}>}
  */
 async function planCatalogue({ client, brand, run, lock = false }) {
-  const { main, bundle } = reductionsFor(run);
+  const reductions = reductionsFor(run);
   const sections = [];
   const counts = {};
   let rowsChanged = 0;
   let excluded = 0;
   let belowFloor = 0;
   for (const def of repo.SECTIONS) {
-    const reduction = def.bundle ? bundle : main;
+    const reduction = def.bundle
+      ? reductions.bundle
+      : def.service
+        ? reductions.service
+        : reductions.main || reductions.service;
     if (!reduction) {
       counts[def.key] = 0;
       continue;
     }
     const rows = await repo.loadSection({ client, brand, def, lock });
-    const plan = math.planSection(def, rows, reduction, run.rounding);
+    const { plan, products, services } = planRows(def, rows, reductions, run.rounding);
     sections.push({ def, plan });
-    counts[def.key] = plan.rows_changed;
+    // Service-typed product variants are reported apart from the products.
+    counts[def.key] = def.hasServiceRows ? products : plan.rows_changed;
+    if (def.hasServiceRows) counts.service_products = services;
     rowsChanged += plan.rows_changed;
     excluded += plan.excluded;
     belowFloor += plan.below_floor;
@@ -361,6 +407,12 @@ async function liveSummary({ brand }) {
     bundle_mode: row.bundle_mode,
     bundle_discount_type: row.bundle_discount_type || null,
     bundle_value: row.bundle_value === null ? null : Number(row.bundle_value),
+    service_mode: row.service_mode || "none",
+    service_discount_type: row.service_discount_type || null,
+    service_value:
+      row.service_value === null || row.service_value === undefined
+        ? null
+        : Number(row.service_value),
   };
 }
 
@@ -377,6 +429,25 @@ function bundleInput({ bundle_mode = "none", bundle_discount_type = null, bundle
 }
 
 /**
+ * Normalise the services block input into run columns. Services keep their
+ * price unless the owner says otherwise (default 'none').
+ */
+function serviceInput({ service_mode = "none", service_discount_type = null, service_value = null }) {
+  if (service_mode === "own") {
+    return {
+      service_mode,
+      service_discount_type,
+      service_value: Number(service_value),
+    };
+  }
+  return {
+    service_mode: service_mode === "same" ? "same" : "none",
+    service_discount_type: null,
+    service_value: null,
+  };
+}
+
+/**
  * Read-only preview, built by the same planner the apply uses: per-section
  * counts, a before → after sample, items the ₦ amount leaves alone, prices
  * that go below their minimum, and how bundles are priced.
@@ -389,12 +460,16 @@ async function preview({
   bundle_mode,
   bundle_discount_type,
   bundle_value,
+  service_mode,
+  service_discount_type,
+  service_value,
 }) {
   const run = {
     discount_type,
     value,
     rounding,
     ...bundleInput({ bundle_mode, bundle_discount_type, bundle_value }),
+    ...serviceInput({ service_mode, service_discount_type, service_value }),
   };
   const [planned, sample, fx, bundles] = await Promise.all([
     planCatalogue({ brand, run }),
@@ -426,6 +501,9 @@ async function preview({
     bundle_mode: run.bundle_mode,
     bundle_discount_type: run.bundle_discount_type,
     bundle_value: run.bundle_value,
+    service_mode: run.service_mode,
+    service_discount_type: run.service_discount_type,
+    service_value: run.service_value,
     counts: planned.counts,
     sample: rows,
     excluded_count: planned.excluded,
@@ -460,6 +538,9 @@ async function recordApplied({ brand, user, request_id, run, planned }) {
       bundle_mode: run.bundle_mode,
       bundle_discount_type: run.bundle_discount_type,
       bundle_value: run.bundle_value,
+      service_mode: run.service_mode,
+      service_discount_type: run.service_discount_type,
+      service_value: run.service_value,
       period_start: run.period_start,
       period_end: run.period_end,
       rows_changed: planned ? planned.rows_changed : 0,
@@ -487,6 +568,9 @@ async function apply({
   bundle_mode,
   bundle_discount_type,
   bundle_value,
+  service_mode,
+  service_discount_type,
+  service_value,
   confirm,
   now = new Date(),
 }) {
@@ -504,6 +588,7 @@ async function apply({
   await revertExpired({ brand, now });
 
   const bundle = bundleInput({ bundle_mode, bundle_discount_type, bundle_value });
+  const services = serviceInput({ service_mode, service_discount_type, service_value });
   const startsNow = new Date(period_start) <= now;
 
   let out;
@@ -533,6 +618,7 @@ async function apply({
         period_start,
         period_end,
         ...bundle,
+        ...services,
         applied_by: user ? user.user_id : null,
       });
       const run = {
@@ -543,6 +629,7 @@ async function apply({
         period_start,
         period_end,
         ...bundle,
+        ...services,
       };
       const planned = startsNow ? await startRunTx({ client, brand, run }) : null;
       return { run, planned, applied_at: inserted.applied_at };

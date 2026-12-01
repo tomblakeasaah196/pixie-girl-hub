@@ -9,6 +9,7 @@ import {
   Package,
   Percent,
   RefreshCw,
+  Scissors,
   TrendingDown,
   Undo2,
 } from "lucide-react";
@@ -29,6 +30,7 @@ import {
   type TemporaryDiscountInput,
   type TemporaryDiscountRounding,
   type TemporaryDiscountRun,
+  type TemporaryDiscountServiceMode,
   type TemporaryDiscountType,
 } from "@/lib/catalogue";
 
@@ -43,8 +45,11 @@ import {
  *
  * Bundles are already discounted, so by default they keep their normal price;
  * the Bundles block can give them the same reduction (once per bundle) or one
- * of their own. Wholesale and partner prices are never touched, and a price
- * staff change during the sale is kept when it ends.
+ * of their own. Services (the Service Catalogue and products typed
+ * "service" — installation, maintenance, revamps) keep their price by default
+ * too; the Services block can put them on sale. Wholesale and partner prices
+ * are never touched, and a price staff change during the sale is kept when it
+ * ends.
  */
 const DISCOUNT_TYPE_OPTIONS: { value: TemporaryDiscountType; label: string }[] = [
   { value: "percentage", label: "Percentage off" },
@@ -79,13 +84,36 @@ const BUNDLE_MODES: {
   },
 ];
 
+const SERVICE_MODES: {
+  value: TemporaryDiscountServiceMode;
+  label: string;
+  hint: string;
+}[] = [
+  {
+    value: "none",
+    label: "Keep service prices",
+    hint: "Installation, revamps and other services sell at their normal price.",
+  },
+  {
+    value: "same",
+    label: "Same reduction",
+    hint: "Services get the sale's reduction too.",
+  },
+  {
+    value: "own",
+    label: "Their own reduction",
+    hint: "Give services a different percentage or ₦ amount.",
+  },
+];
+
 /** Section labels for the per-section counts. */
 const SECTION_LABELS: { key: keyof TemporaryDiscountCounts; label: string }[] = [
   { key: "styled", label: "Styled products" },
   { key: "styled_variants", label: "Styled variant prices" },
   { key: "variants", label: "Base & care products" },
   { key: "bundles", label: "Fixed-price bundles" },
-  { key: "services", label: "Services" },
+  { key: "services", label: "Service catalogue" },
+  { key: "service_products", label: "Service products" },
 ];
 
 const fmtNgn = (n: number | null | undefined) =>
@@ -138,6 +166,29 @@ function bundleLabel(run: Pick<TemporaryDiscountRun, "bundle_mode" | "bundle_dis
   return "Bundles keep their normal price";
 }
 
+/** How a run prices services, in one line. */
+function serviceLabel(
+  run: Pick<TemporaryDiscountRun, "service_mode" | "service_discount_type" | "service_value" | "discount_type" | "value">,
+) {
+  if (run.service_mode === "same")
+    return `Services: ${reductionLabel(run.discount_type, run.value)}`;
+  if (run.service_mode === "own" && run.service_discount_type && run.service_value)
+    return `Services: ${reductionLabel(run.service_discount_type, run.service_value)}`;
+  return "Services keep their normal price";
+}
+
+/** A block's "own reduction" value is usable (above 0; a % below 100). */
+function blockValid(mode: string, type: TemporaryDiscountType, raw: string) {
+  if (mode !== "own") return true;
+  const n = Number(raw);
+  return (
+    raw.trim() !== "" &&
+    Number.isFinite(n) &&
+    n > 0 &&
+    (type === "percentage" ? n < 100 : true)
+  );
+}
+
 export function TemporaryDiscountModal({
   open,
   onClose,
@@ -164,6 +215,12 @@ export function TemporaryDiscountModal({
   const [bundleType, setBundleType] =
     useState<TemporaryDiscountType>("amount");
   const [bundleValue, setBundleValue] = useState("");
+  // Services keep their price unless the owner says otherwise.
+  const [serviceMode, setServiceMode] =
+    useState<TemporaryDiscountServiceMode>("none");
+  const [serviceType, setServiceType] =
+    useState<TemporaryDiscountType>("amount");
+  const [serviceValue, setServiceValue] = useState("");
   const [confirm, setConfirm] = useState(false);
 
   const openRun = status.data?.active ?? null;
@@ -175,17 +232,14 @@ export function TemporaryDiscountModal({
     valueNum > 0 &&
     (discountType === "percentage" ? valueNum < 100 : true);
   const bundleValueNum = Number(bundleValue);
-  const bundleValid =
-    bundleMode !== "own" ||
-    (bundleValue.trim() !== "" &&
-      Number.isFinite(bundleValueNum) &&
-      bundleValueNum > 0 &&
-      (bundleType === "percentage" ? bundleValueNum < 100 : true));
+  const bundleValid = blockValid(bundleMode, bundleType, bundleValue);
+  const serviceValueNum = Number(serviceValue);
+  const serviceValid = blockValid(serviceMode, serviceType, serviceValue);
   const today = ymd(new Date());
   const periodValid =
     !!periodStart && !!periodEnd && periodEnd >= periodStart && periodEnd >= today;
   const startsLater = !!periodStart && periodStart > today;
-  const canPreview = valueValid && bundleValid && periodValid && !openRun;
+  const canPreview = valueValid && bundleValid && serviceValid && periodValid && !openRun;
 
   const input: TemporaryDiscountInput = {
     discount_type: discountType,
@@ -196,6 +250,9 @@ export function TemporaryDiscountModal({
     bundle_mode: bundleMode,
     bundle_discount_type: bundleMode === "own" ? bundleType : null,
     bundle_value: bundleMode === "own" ? bundleValueNum : null,
+    service_mode: serviceMode,
+    service_discount_type: serviceMode === "own" ? serviceType : null,
+    service_value: serviceMode === "own" ? serviceValueNum : null,
   };
 
   // A preview is only trustworthy while it still matches the inputs on screen.
@@ -207,7 +264,11 @@ export function TemporaryDiscountModal({
     preview.data.bundle_mode === bundleMode &&
     (bundleMode !== "own" ||
       (preview.data.bundle_discount_type === bundleType &&
-        preview.data.bundle_value === bundleValueNum));
+        preview.data.bundle_value === bundleValueNum)) &&
+    (preview.data.service_mode ?? "none") === serviceMode &&
+    (serviceMode !== "own" ||
+      (preview.data.service_discount_type === serviceType &&
+        preview.data.service_value === serviceValueNum));
 
   const resetConfirm = () => setConfirm(false);
 
@@ -385,9 +446,9 @@ export function TemporaryDiscountModal({
           <p className="text-[11.5px] text-text-faint flex items-start gap-1.5 -mt-2">
             <Info className="w-3.5 h-3.5 mt-0.5 shrink-0" />
             <span>
-              Applies to every website and POS price in ₦ and $ (dollar prices
+              Applies to every website and POS product price in ₦ and $ (dollar prices
               follow the ₦ cut in proportion). Wholesale and partner prices are
-              not touched.
+              not touched; services follow the Services block below.
               {discountType === "amount" && valueValid
                 ? ` Items priced at ₦${valueNum.toLocaleString()} or less keep their price — a sale never makes anything free.`
                 : ""}
@@ -400,68 +461,60 @@ export function TemporaryDiscountModal({
           )}
 
           {/* Bundles block */}
-          <div>
-            <label className="micro block mb-1.5">Bundles</label>
-            <div className="grid grid-cols-1 sm:grid-cols-3 gap-2" role="radiogroup" aria-label="How bundles are priced">
-              {BUNDLE_MODES.map((m) => {
-                const on = bundleMode === m.value;
-                return (
-                  <button
-                    key={m.value}
-                    type="button"
-                    role="radio"
-                    aria-checked={on}
-                    onClick={() => {
-                      setBundleMode(m.value);
-                      resetConfirm();
-                    }}
-                    className={`text-left rounded-[11px] border px-3 py-2.5 transition-colors outline-none focus-visible:ring-2 focus-visible:ring-accent/50 ${
-                      on
-                        ? "border-accent/60 bg-accent/10"
-                        : "border-line hover:bg-text-primary/[0.03]"
-                    }`}
-                  >
-                    <span className="block text-[12.5px] text-text-primary">{m.label}</span>
-                    <span className="block text-[11px] text-text-faint mt-0.5">{m.hint}</span>
-                  </button>
-                );
-              })}
-            </div>
-            {bundleMode === "own" && (
-              <div className="flex flex-wrap items-end gap-3 mt-3">
-                <div className="w-[200px] max-w-full">
-                  <label className="micro block mb-1">Bundle reduction</label>
-                  <Select
-                    value={bundleType}
-                    onChange={(v) => {
-                      setBundleType(v);
-                      resetConfirm();
-                    }}
-                    options={DISCOUNT_TYPE_OPTIONS}
-                  />
-                </div>
-                <div className="w-[200px] max-w-full">
-                  <label className="micro block mb-1">
-                    {bundleType === "percentage" ? "Percent off each bundle" : "₦ off each bundle"}
-                  </label>
-                  <NumberField
-                    value={bundleValue}
-                    onChange={(v) => {
-                      setBundleValue(v);
-                      resetConfirm();
-                    }}
-                    suffix={bundleType === "percentage" ? "%" : "₦"}
-                    placeholder={bundleType === "percentage" ? "e.g. 5" : "e.g. 30000"}
-                  />
-                </div>
-              </div>
-            )}
-            {bundleMode === "own" && bundleValue.trim() !== "" && !bundleValid && (
-              <p className="text-[11.5px] text-danger mt-1">
-                Enter a bundle reduction above 0{bundleType === "percentage" ? " and below 100" : ""}.
-              </p>
-            )}
-          </div>
+          <ReductionBlock
+            title="Bundles"
+            ariaLabel="How bundles are priced"
+            modes={BUNDLE_MODES}
+            mode={bundleMode}
+            onMode={(m) => {
+              setBundleMode(m);
+              resetConfirm();
+            }}
+            type={bundleType}
+            onType={(t) => {
+              setBundleType(t);
+              resetConfirm();
+            }}
+            value={bundleValue}
+            onValue={(v) => {
+              setBundleValue(v);
+              resetConfirm();
+            }}
+            valid={bundleValid}
+            reductionLabel="Bundle reduction"
+            percentLabel="Percent off each bundle"
+            amountLabel="₦ off each bundle"
+            amountPlaceholder="e.g. 30000"
+            invalidText="Enter a bundle reduction above 0"
+          />
+
+          {/* Services block — services keep their price unless told otherwise */}
+          <ReductionBlock
+            title="Services"
+            ariaLabel="How services are priced"
+            modes={SERVICE_MODES}
+            mode={serviceMode}
+            onMode={(m) => {
+              setServiceMode(m);
+              resetConfirm();
+            }}
+            type={serviceType}
+            onType={(t) => {
+              setServiceType(t);
+              resetConfirm();
+            }}
+            value={serviceValue}
+            onValue={(v) => {
+              setServiceValue(v);
+              resetConfirm();
+            }}
+            valid={serviceValid}
+            reductionLabel="Services reduction"
+            percentLabel="Percent off each service"
+            amountLabel="₦ off each service"
+            amountPlaceholder="e.g. 5000"
+            invalidText="Enter a services reduction above 0"
+          />
 
           {/* Preview */}
           <div className="flex items-center gap-2">
@@ -526,6 +579,94 @@ export function TemporaryDiscountModal({
   );
 }
 
+/** A "keep / same / own reduction" block (Bundles, Services). */
+function ReductionBlock<M extends string>({
+  title,
+  ariaLabel,
+  modes,
+  mode,
+  onMode,
+  type,
+  onType,
+  value,
+  onValue,
+  valid,
+  reductionLabel: typeLabel,
+  percentLabel,
+  amountLabel,
+  amountPlaceholder,
+  invalidText,
+}: {
+  title: string;
+  ariaLabel: string;
+  modes: { value: M; label: string; hint: string }[];
+  mode: M;
+  onMode: (m: M) => void;
+  type: TemporaryDiscountType;
+  onType: (t: TemporaryDiscountType) => void;
+  value: string;
+  onValue: (v: string) => void;
+  valid: boolean;
+  reductionLabel: string;
+  percentLabel: string;
+  amountLabel: string;
+  amountPlaceholder: string;
+  invalidText: string;
+}) {
+  return (
+    <div>
+      <label className="micro block mb-1.5">{title}</label>
+      <div className="grid grid-cols-1 sm:grid-cols-3 gap-2" role="radiogroup" aria-label={ariaLabel}>
+        {modes.map((m) => {
+          const on = mode === m.value;
+          return (
+            <button
+              key={m.value}
+              type="button"
+              role="radio"
+              aria-checked={on}
+              onClick={() => onMode(m.value)}
+              className={`text-left rounded-[11px] border px-3 py-2.5 transition-colors outline-none focus-visible:ring-2 focus-visible:ring-accent/50 ${
+                on
+                  ? "border-accent/60 bg-accent/10"
+                  : "border-line hover:bg-text-primary/[0.03]"
+              }`}
+            >
+              <span className="block text-[12.5px] text-text-primary">{m.label}</span>
+              <span className="block text-[11px] text-text-faint mt-0.5">{m.hint}</span>
+            </button>
+          );
+        })}
+      </div>
+      {mode === "own" && (
+        <div className="flex flex-wrap items-end gap-3 mt-3">
+          <div className="w-[200px] max-w-full">
+            <label className="micro block mb-1">{typeLabel}</label>
+            <Select value={type} onChange={onType} options={DISCOUNT_TYPE_OPTIONS} />
+          </div>
+          <div className="w-[200px] max-w-full">
+            <label className="micro block mb-1">
+              {type === "percentage" ? percentLabel : amountLabel}
+            </label>
+            <NumberField
+              value={value}
+              onChange={onValue}
+              suffix={type === "percentage" ? "%" : "₦"}
+              placeholder={type === "percentage" ? "e.g. 5" : amountPlaceholder}
+            />
+          </div>
+        </div>
+      )}
+      {mode === "own" && value.trim() !== "" && !valid && (
+        <p className="text-[11.5px] text-danger mt-1">
+          {invalidText}
+          {type === "percentage" ? " and below 100" : ""}.
+        </p>
+      )}
+    </div>
+  );
+}
+
 const dateCls =
   "w-full h-[42px] px-[13px] rounded-[11px] bg-text-primary/[0.04] border border-line text-text-primary outline-none transition-colors focus:border-accent/50";
 
@@ -582,6 +723,21 @@ function PreviewBlock({ data }: { data: NonNullable<ReturnType<typeof useTempora
                 data.bundles.fixed + data.bundles.item_priced === 1 ? "" : "s"
               }. Their items are always priced at their normal price inside a bundle.`
             : "."}
+        </span>
+      </p>
+
+      <p className="text-[11.5px] text-text-faint flex items-start gap-1.5">
+        <Scissors className="w-3.5 h-3.5 mt-0.5 shrink-0" />
+        <span>
+          {serviceLabel({
+            service_mode: data.service_mode,
+            service_discount_type: data.service_discount_type,
+            service_value: data.service_value,
+            discount_type: data.discount_type,
+            value: data.value,
+          })}
+          {" "}— the service catalogue and products typed as a service
+          (installation, maintenance).
         </span>
       </p>
 
@@ -675,7 +831,7 @@ function OpenSalePanel({
           <p className="text-[12px] text-text-faint mt-0.5">
             {legacy
               ? "Dollar prices only (set up before Naira sales existed)."
-              : `${bundleLabel(run)}.`}
+              : `${bundleLabel(run)}. ${serviceLabel(run)}.`}
             {!scheduled && run.rows_changed > 0
               ? ` ${run.rows_changed.toLocaleString()} item${run.rows_changed === 1 ? "" : "s"} on sale.`
               : ""}

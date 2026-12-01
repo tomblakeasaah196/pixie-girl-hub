@@ -2638,6 +2638,14 @@ async function getLiveSale({ brand }) {
         : row.bundle_mode === "own"
           ? { discount_type: row.bundle_discount_type, value: num(row.bundle_value) }
           : null,
+    // How services are reduced (null = services keep their normal price — the
+    // default; the banner then says "all products", not "everything").
+    services:
+      row.service_mode === "same"
+        ? { discount_type: row.discount_type, value: num(row.value) }
+        : row.service_mode === "own"
+          ? { discount_type: row.service_discount_type, value: num(row.service_value) }
+          : null,
   };
 }
 

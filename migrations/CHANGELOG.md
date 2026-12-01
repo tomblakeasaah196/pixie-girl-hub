@@ -11,6 +11,26 @@ patches; only the in-order `.sql` files.
 
 ---
 
+## 2026-12-01 — Temporary discount: services keep their price (Services block)
+
+**Source:** Owner — "the services are being considered when it is not supposed
+to be"; a Services block like Bundles (keep / same / own reduction), and the
+live sale's services restored right away.
+
+**Files:** `template/000106_business_temporary_discount_services.sql.template`
+(new, per-brand, re-runnable — no CREATE TABLE), `000402_temporary_discount_services_block.sql`
+(new, existing brands + one-off).
+
+**What:** `catalogue_temporary_discounts` gains `service_mode`
+(`none`/`same`/`own`, default `none`), `service_discount_type`, `service_value`
+(+ CHECKs, mirroring the bundle block). One-off in 000402: a v2 sale live at
+deploy has every service price it wrote (Service Catalogue rows + variants of
+products typed `service`) restored edit-safely to its pre-sale ₦ / $ /
+was-price, those item rows removed from the run, and its counts recomputed.
+Products stay on sale. Orders are not repriced.
+
+---
+
 ## 2026-11-28 — Dollar prices follow the Naira price automatically
 
 **Source:** Owner — "once a product is added or a price changes in Naira it

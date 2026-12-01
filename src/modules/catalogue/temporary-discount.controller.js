@@ -21,6 +21,9 @@ const saleInput = (body) => ({
   bundle_mode: body.bundle_mode,
   bundle_discount_type: body.bundle_discount_type ?? null,
   bundle_value: body.bundle_value ?? null,
+  service_mode: body.service_mode,
+  service_discount_type: body.service_discount_type ?? null,
+  service_value: body.service_value ?? null,
 });
 
 async function status(req, res) {

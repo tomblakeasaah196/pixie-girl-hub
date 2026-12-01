@@ -34,7 +34,7 @@ CREATE TABLE shared.users (user_id uuid PRIMARY KEY, email text);
 CREATE FUNCTION shared.fn_set_updated_at() RETURNS trigger AS $$
 BEGIN NEW.updated_at = now(); RETURN NEW; END; $$ LANGUAGE plpgsql;
 
-CREATE TABLE ${B}.products (product_id uuid PRIMARY KEY, name text, catalogue_role text);
+CREATE TABLE ${B}.products (product_id uuid PRIMARY KEY, name text, catalogue_role text, product_type text NOT NULL DEFAULT 'physical');
 CREATE TABLE ${B}.product_variants (
   variant_id uuid PRIMARY KEY, product_id uuid REFERENCES ${B}.products(product_id),
   price_storefront_ngn numeric(14,2), price_storefront_usd numeric(14,2),
@@ -92,12 +92,16 @@ const B_FIXED = "60000000-0000-0000-0000-000000000001";
 const B_PCT = "60000000-0000-0000-0000-000000000002";
 const SVC = "70000000-0000-0000-0000-000000000001";
 const SVC_FLH = "70000000-0000-0000-0000-000000000002";
+// A product typed 'service' (installation) — a SERVICE, priced by the services block.
+const P_SVC = "10000000-0000-0000-0000-000000000003";
+const V_SVC = "20000000-0000-0000-0000-000000000003";
 
 async function fresh() {
   const pg = new PGlite();
   await pg.exec(FIXTURE);
   await pg.exec(T102.replaceAll("{{BUSINESS}}", B));
   await pg.exec(T103.replaceAll("{{BUSINESS}}", B));
+  await pg.exec(read("migrations/template/000106_business_temporary_discount_services.sql.template").replaceAll("{{BUSINESS}}", B));
   await pg.exec(`
     INSERT INTO ${B}.catalogue_config VALUES (true, ${FX});
     INSERT INTO ${B}.products VALUES ('${P_BASE}','Base wig','base'), ('${P_RETAIL}','Edge gel','retail');
@@ -123,6 +127,11 @@ async function fresh() {
     INSERT INTO shared.service_offerings VALUES
       ('${SVC}','${B}', 50000, 38.46, NULL, NULL),
       ('${SVC_FLH}','faitlynhair', 50000, 38.46, NULL, NULL);
+    INSERT INTO ${B}.products (product_id, name, catalogue_role, product_type)
+    VALUES ('${P_SVC}','Installation','base','service');
+    INSERT INTO ${B}.product_variants
+      (variant_id, product_id, price_storefront_ngn, price_storefront_usd, price_pos_ngn, price_pos_usd)
+    VALUES ('${V_SVC}','${P_SVC}', 60000, 46.15, 60000, 46.15);
   `);
   return pg;
 }
@@ -154,6 +163,9 @@ async function startSale(pg, client, run) {
     bundle_mode: run.bundle_mode,
     bundle_discount_type: run.bundle_discount_type,
     bundle_value: run.bundle_value,
+    service_mode: run.service_mode,
+    service_discount_type: run.service_discount_type,
+    service_value: run.service_value,
   });
   const full = { ...run, discount_id: ins.discount_id };
   const planned = await service.planCatalogue({ client, brand: B, run: full, lock: true });
@@ -214,10 +226,18 @@ test("a ₦20,000 sale: ₦ + $ + was-price on website/POS; wholesale, premiums,
   const fixed = await one(pg, `SELECT bundle_price_ngn FROM ${B}.bundle_offers WHERE bundle_id = $1`, [B_FIXED]);
   assert.equal(Number(fixed.bundle_price_ngn), 700000);
 
-  // Services: only this brand's.
+  // Services keep their price by default (owner, Dec 2026): the Service
+  // Catalogue AND a product typed 'service'.
   const svc = await pg.query(`SELECT business, base_price_ngn FROM shared.service_offerings ORDER BY business`);
   assert.equal(Number(svc.rows[0].base_price_ngn), 50000); // faitlynhair
-  assert.equal(Number(svc.rows[1].base_price_ngn), 30000); // pixiegirl
+  assert.equal(Number(svc.rows[1].base_price_ngn), 50000); // pixiegirl — untouched
+  const install = await one(pg, `SELECT * FROM ${B}.product_variants WHERE variant_id = $1`, [V_SVC]);
+  assert.equal(Number(install.price_storefront_ngn), 60000);
+  assert.equal(Number(install.price_pos_ngn), 60000);
+  assert.equal(Number(install.price_storefront_usd), 46.15);
+  assert.equal(install.compare_at_price_ngn, null);
+  assert.equal(planned.counts.services, 0);
+  assert.equal(planned.counts.service_products, 0);
 
   assert.equal(planned.counts.bundles, 0);
   assert.ok(planned.below_floor >= 1); // the base wig went under its ₦285k floor
@@ -394,5 +414,141 @@ test("website cards: the from-price and its pre-sale twin (fromPriceLateral) dur
   assert.equal(Number(during.from_price_ngn), 408000);
   assert.equal(Number(during.presale_from_price_ngn), 428000);
   assert.ok(Number(during.presale_from_price_usd) > Number(during.from_price_usd));
+  await pg.close();
+});
+
+test("services block: 'same' / 'own' put services on sale (this brand only) and the restore gives them back", async () => {
+  const repo = require("../../src/modules/catalogue/temporary-discount.repo");
+
+  // 'same' — the sale's ₦20,000 comes off services too.
+  {
+    const pg = await fresh();
+    const client = clientOf(pg);
+    const { discount_id, planned } = await startSale(pg, client, {
+      discount_type: "amount",
+      value: 20000,
+      rounding: "exact",
+      bundle_mode: "none",
+      service_mode: "same",
+    });
+    const svc = await pg.query(`SELECT business, base_price_ngn, compare_at_price_ngn FROM shared.service_offerings ORDER BY business`);
+    assert.equal(Number(svc.rows[0].base_price_ngn), 50000); // faitlynhair — another brand
+    assert.equal(Number(svc.rows[1].base_price_ngn), 30000);
+    assert.equal(Number(svc.rows[1].compare_at_price_ngn), 50000);
+    const install = await one(pg, `SELECT * FROM ${B}.product_variants WHERE variant_id = $1`, [V_SVC]);
+    assert.equal(Number(install.price_storefront_ngn), 40000);
+    assert.equal(Number(install.price_pos_ngn), 40000);
+    assert.equal(Number(install.compare_at_price_ngn), 60000);
+    assert.equal(planned.counts.services, 1);
+    assert.equal(planned.counts.service_products, 1);
+    // The wig is still counted as a product, not a service.
+    assert.equal(planned.counts.variants, 1);
+
+    const run = await one(pg, `SELECT service_mode FROM ${B}.catalogue_temporary_discounts WHERE discount_id = $1`, [discount_id]);
+    assert.equal(run.service_mode, "same");
+
+    await repo.markExplicitUsd({ client });
+    await repo.restoreRun({ client, brand: B, discount_id });
+    const back = await one(pg, `SELECT * FROM ${B}.product_variants WHERE variant_id = $1`, [V_SVC]);
+    assert.equal(Number(back.price_storefront_ngn), 60000);
+    assert.equal(back.compare_at_price_ngn, null);
+    const svcBack = await one(pg, `SELECT base_price_ngn FROM shared.service_offerings WHERE service_id = $1`, [SVC]);
+    assert.equal(Number(svcBack.base_price_ngn), 50000);
+    await pg.close();
+  }
+
+  // 'own' — services get their own 10%, products the ₦20,000.
+  {
+    const pg = await fresh();
+    const client = clientOf(pg);
+    await startSale(pg, client, {
+      discount_type: "amount",
+      value: 20000,
+      rounding: "exact",
+      bundle_mode: "none",
+      service_mode: "own",
+      service_discount_type: "percentage",
+      service_value: 10,
+    });
+    const install = await one(pg, `SELECT price_storefront_ngn FROM ${B}.product_variants WHERE variant_id = $1`, [V_SVC]);
+    assert.equal(Number(install.price_storefront_ngn), 54000);
+    const svc = await one(pg, `SELECT base_price_ngn FROM shared.service_offerings WHERE service_id = $1`, [SVC]);
+    assert.equal(Number(svc.base_price_ngn), 45000);
+    const wig = await one(pg, `SELECT price_storefront_ngn FROM ${B}.product_variants WHERE variant_id = $1`, [V_BASE]);
+    assert.equal(Number(wig.price_storefront_ngn), 280000);
+    await pg.close();
+  }
+});
+
+test("migration 000402: a sale LIVE at deploy gives its services back now (edit-safe, once); products stay on sale", async () => {
+  const repo = require("../../src/modules/catalogue/temporary-discount.repo");
+  const M402 = read("migrations/000402_temporary_discount_services_block.sql");
+  const pg = await fresh();
+  const client = clientOf(pg);
+  // The sale as the old engine ran it: services cut along with everything.
+  const { discount_id, planned } = await startSale(pg, client, {
+    discount_type: "amount",
+    value: 20000,
+    rounding: "exact",
+    bundle_mode: "none",
+    service_mode: "same",
+  });
+  const before = planned.rows_changed;
+  // A second service the old engine also cut — then staff re-priced it by hand.
+  await pg.query(`UPDATE shared.service_offerings SET base_price_ngn = 35000 WHERE service_id = $1`, [SVC]);
+
+  await pg.exec(M402);
+
+  // The installation variant: ₦ + $ + was-price back to pre-sale, exactly.
+  const install = await one(pg, `SELECT * FROM ${B}.product_variants WHERE variant_id = $1`, [V_SVC]);
+  assert.equal(Number(install.price_storefront_ngn), 60000);
+  assert.equal(Number(install.price_pos_ngn), 60000);
+  assert.equal(Number(install.price_storefront_usd), 46.15);
+  assert.equal(install.compare_at_price_ngn, null);
+  // The Service Catalogue row staff changed mid-sale keeps their price…
+  const svc = await one(pg, `SELECT base_price_ngn, compare_at_price_ngn FROM shared.service_offerings WHERE service_id = $1`, [SVC]);
+  assert.equal(Number(svc.base_price_ngn), 35000);
+  // …but its sale-written was-price is restored.
+  assert.equal(svc.compare_at_price_ngn, null);
+
+  // Products are still on sale.
+  const wig = await one(pg, `SELECT price_storefront_ngn FROM ${B}.product_variants WHERE variant_id = $1`, [V_BASE]);
+  assert.equal(Number(wig.price_storefront_ngn), 280000);
+
+  // The run no longer holds any service item, and its counts follow.
+  const left = await one(
+    pg,
+    `SELECT count(*)::int AS n FROM ${B}.catalogue_temporary_discount_items
+      WHERE discount_id = $1 AND (section = 'services' OR pk = $2)`,
+    [discount_id, V_SVC],
+  );
+  assert.equal(left.n, 0);
+  const run = await one(pg, `SELECT rows_changed, counts FROM ${B}.catalogue_temporary_discounts WHERE discount_id = $1`, [discount_id]);
+  assert.equal(run.rows_changed, before - 2);
+  assert.equal(run.counts.services, 0);
+  assert.equal(run.counts.service_products, 0);
+  assert.equal(run.counts.variants, 1);
+
+  // The pre-sale read for the installation no longer sees a sale.
+  const live = await repo.liveItemValues({
+    client,
+    brand: B,
+    keys: [{ section: "variants", pk: V_SVC, col: "price_storefront_ngn" }],
+  });
+  assert.equal(live.values.size, 0);
+
+  // Re-running changes nothing (a staff edit after the deploy stands).
+  await pg.query(`UPDATE ${B}.product_variants SET price_storefront_ngn = 65000 WHERE variant_id = $1`, [V_SVC]);
+  await pg.exec(M402);
+  const again = await one(pg, `SELECT price_storefront_ngn FROM ${B}.product_variants WHERE variant_id = $1`, [V_SVC]);
+  assert.equal(Number(again.price_storefront_ngn), 65000);
+
+  // The sale's own end restores the products and never touches the services.
+  await repo.markExplicitUsd({ client });
+  await repo.restoreRun({ client, brand: B, discount_id });
+  const wigBack = await one(pg, `SELECT price_storefront_ngn FROM ${B}.product_variants WHERE variant_id = $1`, [V_BASE]);
+  assert.equal(Number(wigBack.price_storefront_ngn), 300000);
+  const end = await one(pg, `SELECT price_storefront_ngn FROM ${B}.product_variants WHERE variant_id = $1`, [V_SVC]);
+  assert.equal(Number(end.price_storefront_ngn), 65000);
   await pg.close();
 });

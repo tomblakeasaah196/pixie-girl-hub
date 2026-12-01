@@ -8,7 +8,7 @@
 
 ## What it does
 
-1. The owner picks a **period** (start + end date), a **reduction** (a percentage, or a flat ₦ amount off each item), a dollar rounding, and the **Bundles** setting.
+1. The owner picks a **period** (start + end date), a **reduction** (a percentage, or a flat ₦ amount off each item), a dollar rounding, the **Bundles** setting and the **Services** setting.
 2. **Preview** shows exactly what will change, built by the same planner the sale uses: items going on sale per section, a before → after sample in ₦ and $, items the ₦ amount leaves alone, items that will sell below their minimum price, and how bundles are priced.
 3. **Start sale now** (start date today) changes the shelf in one transaction. **Schedule sale** (a future start date) changes nothing until that day; the sweep starts it.
 4. For the whole period every channel charges the sale price, because they all read the same catalogue columns. That covers the website (cards, cart, checkout), pay links, WhatsApp/Instagram order links, Quick Sale and sales-campaign pages.
@@ -21,7 +21,7 @@ Only **one** sale can be open (scheduled or live) per brand. A partial unique in
 | Rule | Detail |
 |---|---|
 | **Price lists** | Website (`price_storefront_*`) and POS (`price_pos_*`) only. Wholesale and partner lists are never touched. |
-| **What goes on sale** | Base and Care product variants, styled products (anchor price), styled variant price overrides, services (this brand only) and fixed-price bundles (see Bundles). The size/lace/colour **premium ladders are not discounted**: a flat ₦ amount is exact on every item, and a percentage comes off the base/anchor price. |
+| **What goes on sale** | Base and Care product variants, styled products (anchor price), styled variant price overrides and fixed-price bundles (see Bundles). **Services** (this brand only) go on sale only when the Services block says so (see Services). The size/lace/colour **premium ladders are not discounted**: a flat ₦ amount is exact on every item, and a percentage comes off the base/anchor price. |
 | **Flat ₦ amount** | Comes off every price **above** it. An item priced at or below the amount keeps its price, so a sale never makes anything free or negative. This is per column, so a POS price below the amount is left alone even if the website price is cut. |
 | **Percentage** | `price × (1 − p/100)`, rounded to the kobo. Must be below 100. |
 | **Dollars** | $ follows ₦ **in proportion**: `new$ = old$ × new₦ / old₦`, then the chosen rounding (exact / whole / .99), and **never above the old $**. This keeps a hand-set $249.99 consistent and matches the USD engine's own rule (`usd-pricing.service` `lineUsd`), so an order switched to dollars is priced correctly before, during and after a sale. A price with no $ twin stays without one; the engine converts its ₦ at the rate. |
@@ -49,12 +49,31 @@ How it holds on every path:
 
 The pure reduction math lives in one place (`temporary-discount.math` `applyBundleSaleReduction`) and is mirrored in the storefront browser helper.
 
+## Services: full price unless the owner says so
+
+> Owner (Dec 2026): *"the services are being considered when it is not supposed to be."*
+
+"Services" are two things, and the **Services** block prices both:
+
+- the **Service Catalogue** (`shared.service_offerings`: wig revamp, bleach knots, custom style, closure repair…), section `services`;
+- **product variants of a product typed `service`** (`products.product_type = 'service'`: Faitlyn installation, maintenance). They stay in the `variants` section, so every pre-sale read (`variants:<id>:<col>`) is unchanged; the planner just prices those rows with the services block instead of the main reduction (`temporary-discount.service` `planRows`, `temporary-discount.sql` `serviceVariantExpr`).
+
+The block, like Bundles (`temporary-discount.math` `serviceReductionFor`):
+
+- **Keep service prices** (default, `service_mode = 'none'`): services sell at their normal price.
+- **Same reduction** (`'same'`): services get the sale's own reduction.
+- **Their own reduction** (`'own'`): a different % or ₦ amount (`service_discount_type` / `service_value`).
+
+The preview and the run's `counts` report `services` (the catalogue) and `service_products` (service-typed variants) apart from `variants` (products). The website banner says **"off all products"** instead of "off everything" while services keep their price, and the staff banner names how services are priced.
+
+**Live sale at upgrade** (migration `000402`, owner decision): a sale that is live when this ships gives its services back **at once**: every service ₦ / $ / was-price it wrote goes back to its pre-sale value (edit-safe: only where the shelf still holds the sale's value), and those item rows are removed from the run so its own end can never write them again. Products stay on sale until the run's end date. Orders already placed are **not** repriced; staff correct any with Change Order.
+
 ## The data
 
 - `catalogue_temporary_discounts` (per brand): one row per sale.
   - `status`: `scheduled → active → ended | undone`.
   - `snapshot_version`: 1 = legacy USD-only run with a JSON `snapshot`; 2 = this design.
-  - Also `bundle_mode` / `bundle_discount_type` / `bundle_value`, `started_at`, `kept_edits` and `below_floor_count`.
+  - Also `bundle_mode` / `bundle_discount_type` / `bundle_value`, `service_mode` / `service_discount_type` / `service_value` (template `000106`, migration `000402`), `started_at`, `kept_edits` and `below_floor_count`.
 - `catalogue_temporary_discount_items` (per brand): **every value a v2 sale changed**, as `(discount_id, section, pk, col, before_value, after_value)`.
   - The end-of-sale restore uses it.
   - Every pre-sale read uses it, through an index on `(section, pk, col)`.

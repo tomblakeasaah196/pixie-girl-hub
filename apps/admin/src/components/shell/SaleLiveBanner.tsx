@@ -19,6 +19,9 @@ interface LiveSale {
   bundle_mode: "none" | "same" | "own";
   bundle_discount_type: "percentage" | "amount" | null;
   bundle_value: number | null;
+  service_mode?: "none" | "same" | "own";
+  service_discount_type?: "percentage" | "amount" | null;
+  service_value?: number | null;
 }
 
 const off = (type: "percentage" | "amount", value: number) =>
@@ -45,6 +48,13 @@ export function SaleLiveBanner() {
       : data.bundle_mode === "own" && data.bundle_discount_type && data.bundle_value
         ? `bundles ${off(data.bundle_discount_type, data.bundle_value)} each`
         : "bundles at their usual price";
+  const services =
+    data.service_mode === "same"
+      ? `services ${off(data.discount_type, data.value)}`
+      : data.service_mode === "own" && data.service_discount_type && data.service_value
+        ? `services ${off(data.service_discount_type, data.service_value)}`
+        : "services at their usual price";
+  const onServices = data.service_mode === "same" || data.service_mode === "own";
 
   return (
     <div className="mx-auto w-full max-w-[var(--content-max)] px-[34px] max-md:px-4 pt-3">
@@ -55,9 +65,10 @@ export function SaleLiveBanner() {
         <Percent className="w-4 h-4 text-accent-glow shrink-0" />
         <p className="text-[12.5px] text-text-muted flex-1 min-w-0">
           <span className="font-semibold text-text-primary">
-            Sale live: {off(data.discount_type, data.value)} everything
+            Sale live: {off(data.discount_type, data.value)}{" "}
+            {onServices ? "everything" : "all products"}
           </span>{" "}
-          (website + POS, ₦ and $) · {bundles} · ends {formatDateTime(data.ends_at)}
+          (website + POS, ₦ and $) · {bundles} · {services} · ends {formatDateTime(data.ends_at)}
         </p>
         {can("sales", "view") && (
           <Link

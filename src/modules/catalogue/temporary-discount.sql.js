@@ -40,6 +40,11 @@ const SECTIONS = [
     ],
     compareAt: { ngn: "compare_at_price_ngn", usd: "compare_at_price_usd" },
     floor: "min_price_ngn",
+    // Variants of a product typed 'service' (Faitlyn installation /
+    // maintenance) are SERVICES: the services block prices them, not the
+    // sale's main reduction. They stay in this section (same table, same
+    // "variants:" item keys every pre-sale read already uses).
+    hasServiceRows: true,
   },
   {
     key: "styled",
@@ -67,7 +72,10 @@ const SECTIONS = [
     bundle: true,
   },
   {
+    // The Service Catalogue (revamp, bleach knots, custom style…) — priced by
+    // the services block, like the service-typed product variants above.
     key: "services",
+    service: true,
     table: "service_offerings",
     schema: "shared",
     brandScoped: true,
@@ -91,6 +99,20 @@ function sectionCols(def) {
     if (def.compareAt.usd) cols.push(def.compareAt.usd);
   }
   return [...new Set(cols)];
+}
+
+/**
+ * SQL boolean: is the product_variants row `alias` a variant of a product
+ * typed 'service'? (Faitlyn installation / maintenance.)
+ *
+ * @param {string} brand
+ * @param {string} alias  the product_variants alias, e.g. "t"
+ * @returns {string}
+ */
+function serviceVariantExpr(brand, alias) {
+  return `EXISTS (SELECT 1 FROM ${assertBrand(brand)}.products sp_svc
+                   WHERE sp_svc.product_id = ${alias}.product_id
+                     AND sp_svc.product_type = 'service')`;
 }
 
 /** Fully-qualified table for a section. */
@@ -167,6 +189,7 @@ module.exports = {
   SECTION_BY_KEY,
   sectionCols,
   tableRef,
+  serviceVariantExpr,
   presaleExpr,
   bundleSaleCols,
 };

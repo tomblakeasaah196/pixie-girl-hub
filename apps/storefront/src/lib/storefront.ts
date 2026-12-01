@@ -228,6 +228,8 @@ export type LiveSale =
       ends_at: string;
       /** How bundles are reduced (null = bundles keep their normal price). */
       bundles: { discount_type: "percentage" | "amount"; value: number } | null;
+      /** How services are reduced (null = services keep their normal price). */
+      services?: { discount_type: "percentage" | "amount"; value: number } | null;
     };
 
 const SF = "/api/public/storefront";

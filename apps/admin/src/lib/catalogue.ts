@@ -1962,6 +1962,10 @@ export type TemporaryDiscountRounding = "exact" | "whole" | "ninety_nine";
 /** How bundles are priced during the sale: keep their normal price (default),
  *  the same reduction once per bundle, or their own reduction. */
 export type TemporaryDiscountBundleMode = "none" | "same" | "own";
+/** How services (Service Catalogue + products typed "service") are priced
+ *  during the sale: keep their normal price (default), the sale's reduction,
+ *  or their own reduction. */
+export type TemporaryDiscountServiceMode = "none" | "same" | "own";
 
 /** Per-section counts of what a sale changes (₦ + $ price rows). */
 export interface TemporaryDiscountCounts {
@@ -1970,6 +1974,8 @@ export interface TemporaryDiscountCounts {
   styled_variants?: number;
   bundles?: number;
   services?: number;
+  /** Variants of products typed "service" (installation, maintenance). */
+  service_products?: number;
   total: number;
 }
 
@@ -1996,6 +2002,9 @@ export interface TemporaryDiscountRun {
   bundle_mode: TemporaryDiscountBundleMode;
   bundle_discount_type: TemporaryDiscountType | null;
   bundle_value: number | null;
+  service_mode?: TemporaryDiscountServiceMode;
+  service_discount_type?: TemporaryDiscountType | null;
+  service_value?: number | null;
   /** Prices staff changed during the sale that the restore kept. */
   kept_edits: number;
   /** Prices the sale took below their minimum price. */
@@ -2027,6 +2036,9 @@ export interface TemporaryDiscountPreview {
   bundle_mode: TemporaryDiscountBundleMode;
   bundle_discount_type: TemporaryDiscountType | null;
   bundle_value: number | null;
+  service_mode: TemporaryDiscountServiceMode;
+  service_discount_type: TemporaryDiscountType | null;
+  service_value: number | null;
   counts: TemporaryDiscountCounts;
   sample: {
     name: string;
@@ -2053,6 +2065,9 @@ export interface TemporaryDiscountInput {
   bundle_mode: TemporaryDiscountBundleMode;
   bundle_discount_type?: TemporaryDiscountType | null;
   bundle_value?: number | null;
+  service_mode: TemporaryDiscountServiceMode;
+  service_discount_type?: TemporaryDiscountType | null;
+  service_value?: number | null;
 }
 
 /** A discount touches every catalogue price — refetch the lot. */

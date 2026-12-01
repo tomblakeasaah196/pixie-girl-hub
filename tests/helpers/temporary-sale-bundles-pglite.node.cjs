@@ -48,7 +48,8 @@ CREATE FUNCTION shared.fn_set_updated_at() RETURNS trigger AS $$
 BEGIN NEW.updated_at = now(); RETURN NEW; END; $$ LANGUAGE plpgsql;
 
 CREATE TABLE ${B}.products (
-  product_id uuid PRIMARY KEY, name text, product_code text, catalogue_role text DEFAULT 'base'
+  product_id uuid PRIMARY KEY, name text, product_code text, catalogue_role text DEFAULT 'base',
+  product_type text NOT NULL DEFAULT 'physical'
 );
 CREATE TABLE ${B}.product_variants (
   variant_id uuid PRIMARY KEY, product_id uuid, sku text,
@@ -125,6 +126,7 @@ before(async () => {
   await pg.exec(FIXTURE);
   await pg.exec(read("migrations/template/000102_business_temporary_discount.sql.template").replaceAll("{{BUSINESS}}", B));
   await pg.exec(read("migrations/template/000103_business_temporary_discount_v2.sql.template").replaceAll("{{BUSINESS}}", B));
+  await pg.exec(read("migrations/template/000106_business_temporary_discount_services.sql.template").replaceAll("{{BUSINESS}}", B));
   await pg.exec(`
     INSERT INTO ${B}.catalogue_config VALUES (true, 1300);
     INSERT INTO ${B}.products VALUES ('${P}','Base wig','BASE-1','base');

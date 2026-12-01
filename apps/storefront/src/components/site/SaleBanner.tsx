@@ -44,10 +44,13 @@ export function SaleBanner() {
 
   if (!sale || !sale.active || !endsAt || left <= 0) return null;
 
+  // Services keep their price unless the sale's services block says otherwise,
+  // so "everything" is only promised when they are on sale too.
+  const scope = sale.services ? "everything" : "all products";
   const offer =
     sale.discount_type === "percentage"
-      ? `${sale.value}% off everything`
-      : `${formatFromNgn(sale.value, currency)} off everything`;
+      ? `${sale.value}% off ${scope}`
+      : `${formatFromNgn(sale.value, currency)} off ${scope}`;
 
   return (
     <div

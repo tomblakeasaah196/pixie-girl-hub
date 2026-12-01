@@ -39,6 +39,12 @@ const baseShape = {
   bundle_mode: z.enum(["none", "same", "own"]).default("none"),
   bundle_discount_type: discountType.nullish(),
   bundle_value: z.coerce.number().positive().max(100_000_000).nullish(),
+  // The services block (owner, Dec 2026): services — the Service Catalogue and
+  // products typed 'service' — keep their price unless told otherwise. 'same'
+  // gives them the sale's reduction, 'own' their own percentage or ₦ amount.
+  service_mode: z.enum(["none", "same", "own"]).default("none"),
+  service_discount_type: discountType.nullish(),
+  service_value: z.coerce.number().positive().max(100_000_000).nullish(),
   period_start: flexDatetime({ dateOnlyTime: "00:00:00" }),
   period_end: flexDatetime({ dateOnlyTime: "23:59:59" }),
 };
@@ -74,6 +80,25 @@ function refineSale(v, ctx) {
       const bundleIssue = checkValue(v.bundle_discount_type, v.bundle_value);
       if (bundleIssue)
         ctx.addIssue({ code: z.ZodIssueCode.custom, path: ["bundle_value"], message: bundleIssue });
+    }
+  }
+  if (v.service_mode === "own") {
+    if (!v.service_discount_type)
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ["service_discount_type"],
+        message: "Pick how services are reduced.",
+      });
+    if (!v.service_value)
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ["service_value"],
+        message: "Enter the services reduction.",
+      });
+    else if (v.service_discount_type) {
+      const serviceIssue = checkValue(v.service_discount_type, v.service_value);
+      if (serviceIssue)
+        ctx.addIssue({ code: z.ZodIssueCode.custom, path: ["service_value"], message: serviceIssue });
     }
   }
   const periodIssue = checkPeriod(v.period_start, v.period_end);

@@ -2545,11 +2545,33 @@ export function JobBoard({ canCreate }: { canCreate: boolean }) {
       return next;
     });
 
-  const { data, isLoading, isError } = useJobs(
-    statusFilter
-      ? { status: statusFilter, page_size: 200 }
-      : { page_size: 200 },
-  );
+  // "Open all" from an order's Studio picker lands here with ?order=<id>
+  // (+ orderNo for the label): the board then holds ONLY that order's jobs,
+  // fetched by the server, with the order number in the search box and a chip
+  // to clear back to the full board.
+  const orderFilter = sp.get("order");
+  const orderFilterNo = sp.get("orderNo");
+  const [seededOrder, setSeededOrder] = useState<string | null>(null);
+  if (orderFilter && orderFilterNo && seededOrder !== orderFilter) {
+    setSeededOrder(orderFilter);
+    setTagQuery(orderFilterNo);
+  }
+  const clearOrderFilter = () => {
+    setTagQuery("");
+    setSeededOrder(null);
+    setSp((p) => {
+      const next = new URLSearchParams(p);
+      next.delete("order");
+      next.delete("orderNo");
+      return next;
+    });
+  };
+
+  const { data, isLoading, isError } = useJobs({
+    ...(statusFilter ? { status: statusFilter } : {}),
+    ...(orderFilter ? { sales_order_id: orderFilter } : {}),
+    page_size: 200,
+  });
   const allJobs = data?.data ?? [];
   const tagQueryTrimmed = tagQuery.trim();
   const tagQueryLower = tagQueryTrimmed.toLowerCase();
@@ -2617,7 +2639,12 @@ export function JobBoard({ canCreate }: { canCreate: boolean }) {
           <input
             type="text"
             value={tagQuery}
-            onChange={(e) => setTagQuery(e.target.value)}
+            onChange={(e) => {
+              // Emptying the search box while an order filter is on means
+              // "show me everything again" — drop the filter with it.
+              if (orderFilter && !e.target.value.trim()) clearOrderFilter();
+              else setTagQuery(e.target.value);
+            }}
             placeholder="Tag, customer, order, product…"
             className="input w-44 text-sm"
             aria-label="Search by tag code, customer, or order number"
@@ -2627,6 +2654,37 @@ export function JobBoard({ canCreate }: { canCreate: boolean }) {
           )}
         </div>
       </div>
+
+      {orderFilter && (
+        <div className="flex items-center gap-2 flex-wrap text-sm">
+          <span className="inline-flex items-center gap-2 rounded-full border border-accent/50 bg-accent/10 px-3 py-1 font-semibold">
+            Showing {orderFilterNo ?? "this order"} only · {allJobs.length}{" "}
+            {allJobs.length === 1 ? "job" : "jobs"}
+            <button
+              type="button"
+              className="underline text-text-muted hover:text-text"
+              onClick={clearOrderFilter}
+            >
+              Clear
+            </button>
+          </span>
+          {(() => {
+            // The board only has columns up to Completed; a cancelled or
+            // already-handed-over job has nowhere to sit, so say so instead of
+            // letting it look lost.
+            const offBoard = allJobs.filter(
+              (j) => !BOARD_COLUMNS.includes(j.status as JobStatus),
+            ).length;
+            return offBoard > 0 ? (
+              <span className="text-xs text-text-faint">
+                {offBoard} {offBoard === 1 ? "job is" : "jobs are"} past the
+                board (handed over or cancelled) — open{" "}
+                {offBoard === 1 ? "it" : "them"} from the order.
+              </span>
+            ) : null;
+          })()}
+        </div>
+      )}
 
       {/* Board */}
       {jobs.length === 0 ? (

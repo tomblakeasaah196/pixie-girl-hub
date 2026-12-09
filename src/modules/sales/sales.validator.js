@@ -110,12 +110,18 @@ const paymentCreate = z
     fx_rate_used: z.coerce.number().positive().optional(),
     fee_ngn: money.optional(),
     payment_path: z.enum(["gateway", "staff_recorded"]),
-    // Mandatory for staff_recorded (refined below): the bank's transaction
-    // reference + bank name, reconciled against the statement import (§6.6).
-    manual_bank_transaction_id: z.string().min(3).max(200).optional(),
+    // staff_recorded: the bank name is mandatory (refined below). The bank's
+    // transaction reference OR a proof screenshot (a multipart file the
+    // validator never sees) is required — the service enforces that pair.
+    manual_bank_transaction_id: z.string().trim().min(3).max(200).optional(),
     manual_bank_name: z.string().min(2).max(120).optional(),
     notes: z.string().max(1000).optional(),
     client_idempotency_key: z.string().max(120).optional(),
+    // Staff saw the possible-duplicate warning and confirmed this is a
+    // different transfer. Multipart sends it as the string "true".
+    confirm_duplicate: z
+      .preprocess((x) => x === true || x === "true", z.boolean())
+      .optional(),
   })
   .strict()
   .superRefine((v, ctx) => {
@@ -124,12 +130,6 @@ const paymentCreate = z
         ctx.addIssue({
           code: z.ZodIssueCode.custom,
           message: "staff_recorded payments must use method bank_transfer",
-        });
-      if (!v.manual_bank_transaction_id)
-        ctx.addIssue({
-          code: z.ZodIssueCode.custom,
-          message: "manual_bank_transaction_id is required",
-          path: ["manual_bank_transaction_id"],
         });
       if (!v.manual_bank_name)
         ctx.addIssue({

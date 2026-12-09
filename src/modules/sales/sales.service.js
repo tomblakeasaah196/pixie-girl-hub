@@ -1467,6 +1467,16 @@ async function addPayment({ brand, user, request_id, id, input }) {
       input._internal_pod_remit === true &&
       input.method === "pay_on_delivery";
     const isStaffRecorded = input.payment_path === "staff_recorded";
+    // Staff-recorded evidence: the bank's transaction reference, a screenshot
+    // of the customer's receipt, or both — at least one (owner decision
+    // 2026-12-09). The bank name is always required.
+    const manualRef = isStaffRecorded
+      ? String(input.manual_bank_transaction_id || "").trim() || null
+      : null;
+    const manualBank = isStaffRecorded
+      ? String(input.manual_bank_name || "").trim() || null
+      : null;
+    let preparedProof = null;
     if (isStaffRecorded) {
       const cfg = await businessConfig.findByKey(brand);
       if (!cfg || cfg.allow_staff_recorded_manual_payments !== true) {
@@ -1476,11 +1486,26 @@ async function addPayment({ brand, user, request_id, id, input }) {
           403,
         );
       }
-      if (!input.manual_bank_transaction_id || !input.manual_bank_name) {
+      if (!manualBank) {
         throw new AppError(
-          "MANUAL_REF_REQUIRED",
-          "A bank transaction reference and bank name are required to record a manual payment",
+          "MANUAL_BANK_REQUIRED",
+          "The bank name is required to record a manual payment",
           422,
+          {
+            user_message:
+              "Enter the bank the money went into (e.g. Access Bank).",
+          },
+        );
+      }
+      if (!manualRef && !input.proof) {
+        throw new AppError(
+          "MANUAL_EVIDENCE_REQUIRED",
+          "A bank reference or a proof screenshot is required to record a manual payment",
+          422,
+          {
+            user_message:
+              "Enter the transfer's reference, or attach a screenshot of the customer's receipt.",
+          },
         );
       }
       // Staff recording IS the initiation point, so the plan minimums apply
@@ -1491,6 +1516,74 @@ async function addPayment({ brand, user, request_id, id, input }) {
         order,
         amountNgn: input.amount_ngn,
       });
+
+      // Possible duplicate? Warn, never skip silently. Until 2026-12 a bank
+      // reference already used on ANOTHER order made the insert collide with
+      // the global (provider, provider_reference) index, resolve to that other
+      // order's payment as an "idempotent retry", save nothing — and still
+      // answer 200, so the screen said "Payment Recorded" (FLH-SO-0444, whose
+      // staff typed the account name "The Faitlyn Brand", already used on
+      // FLH-SO-0437). Now a match comes back as a 409 the form shows with the
+      // order and amount; staff confirm a genuinely different transfer with
+      // confirm_duplicate (owner decision: warn, let her confirm).
+      if (input.proof) {
+        preparedProof = await paymentProofs.prepare(input.proof);
+      }
+      if (input.confirm_duplicate !== true) {
+        const sameFile = preparedProof
+          ? await paymentProofs.paymentsWithSameFile({
+              client,
+              brand,
+              prepared: preparedProof,
+            })
+          : [];
+        const matches = await repo.findPossibleDuplicatePayments({
+          client,
+          brand,
+          reference: manualRef,
+          payment_ids: sameFile,
+          amount_ngn: input.amount_ngn,
+          bank_name: manualBank,
+        });
+        if (matches.length) {
+          const sameFileSet = new Set(sameFile);
+          throw new AppError(
+            "POSSIBLE_DUPLICATE_PAYMENT",
+            `Possible duplicate of ${matches.length} recorded payment(s)`,
+            409,
+            {
+              user_message:
+                "This looks like a payment that is already recorded. Check it, and record anyway only if this is a different transfer.",
+              metadata: {
+                duplicates: matches.map((m) => ({
+                  payment_number: m.payment_number,
+                  order_id: m.order_id,
+                  order_number: m.order_number,
+                  same_order: m.order_id === id,
+                  amount_ngn: m.amount_ngn,
+                  recorded_at: m.recorded_at,
+                  provider: m.provider,
+                  reference: m.manual_bank_transaction_id || null,
+                  bank_name: m.manual_bank_name || null,
+                  matched_on:
+                    manualRef &&
+                    [m.manual_bank_transaction_id, m.provider_reference]
+                      .filter(Boolean)
+                      .some(
+                        (r) =>
+                          String(r).trim().toLowerCase() ===
+                          manualRef.toLowerCase(),
+                      )
+                      ? "reference"
+                      : sameFileSet.has(m.payment_id)
+                        ? "screenshot"
+                        : "amount_bank_day",
+                })),
+              },
+            },
+          );
+        }
+      }
     } else if (input.payment_path !== "gateway" && !isPodRemit) {
       throw new AppError(
         "PAYMENT_PATH_BLOCKED",
@@ -1512,22 +1605,27 @@ async function addPayment({ brand, user, request_id, id, input }) {
         order_id: id,
         method: input.method,
         provider: isStaffRecorded ? "manual" : input.provider,
-        // Manual payments dedupe on the bank's transaction reference — the
-        // same UNIQUE (provider, provider_reference) backstop the gateways
-        // use, so the same transfer can never be recorded twice.
-        provider_reference: isStaffRecorded
-          ? input.manual_bank_transaction_id
-          : input.provider_reference,
+        // Manual payments no longer put the bank reference in
+        // provider_reference: its UNIQUE (provider, provider_reference) index
+        // spans every order, so a reused reference silently resolved to
+        // another order's payment. A reused reference is now caught by the
+        // duplicate warning above, and a retried submission by
+        // (order_id, client_idempotency_key). The reference itself lives in
+        // manual_bank_transaction_id, which is what every screen shows.
+        provider_reference: isStaffRecorded ? null : input.provider_reference,
         amount_ngn: input.amount_ngn,
         paid_currency: input.paid_currency || null,
         paid_amount: input.paid_amount || null,
         fx_rate_used: input.fx_rate_used || null,
         fee_ngn: input.fee_ngn || 0,
         payment_path: input.payment_path,
+        // Screenshot-only payments carry a clear placeholder: the database
+        // guard (fn_validate_manual_payment) requires a non-empty value, and
+        // the payment number keeps it unique and traceable.
         manual_bank_transaction_id: isStaffRecorded
-          ? input.manual_bank_transaction_id
+          ? manualRef || `Proof only · ${payment_number}`
           : undefined,
-        manual_bank_name: isStaffRecorded ? input.manual_bank_name : undefined,
+        manual_bank_name: isStaffRecorded ? manualBank : undefined,
         manual_recorded_by: isStaffRecorded ? user.user_id : undefined,
         recorded_by: user.user_id || undefined,
         notes: input.notes || undefined,
@@ -1560,6 +1658,7 @@ async function addPayment({ brand, user, request_id, id, input }) {
         reference_type: paymentProofs.REF_ORDER_PAYMENT,
         reference_id: paymentRow.payment_id,
         file: input.proof,
+        prepared: preparedProof,
         title: `Proof — ${paymentRow.payment_number || "payment"}`,
       });
     }
@@ -1574,6 +1673,21 @@ async function addPayment({ brand, user, request_id, id, input }) {
         { brand, order_id: id, payment_id: paymentRow.payment_id },
         "addPayment: payment already recorded — idempotent no-op",
       );
+      // A person is waiting on this answer: never let "nothing was saved"
+      // look like "Payment Recorded". Gateways (webhooks) keep the silent
+      // no-op — a re-delivery must succeed quietly. (A staff retry only gets
+      // here with the same client_idempotency_key, i.e. the same submission,
+      // whose first attempt already filed its proof.)
+      if (isStaffRecorded) {
+        throw new AppError(
+          "PAYMENT_ALREADY_RECORDED",
+          `Payment ${paymentRow.payment_number} already recorded on this order`,
+          409,
+          {
+            user_message: `This exact payment is already recorded on this order (${paymentRow.payment_number}, ₦${Number(paymentRow.amount_ngn).toLocaleString("en-NG")}). Nothing new was added.`,
+          },
+        );
+      }
       return repo.findById({ client, brand, id });
     }
 

@@ -204,6 +204,9 @@ function errorHandler(err, req, res, _next) {
         ...(meta.existing_orders
           ? { existing_orders: meta.existing_orders }
           : {}),
+        // POSSIBLE_DUPLICATE_PAYMENT: the already-recorded payments the
+        // Record Payment form lists before offering "Record anyway".
+        ...(meta.duplicates ? { duplicates: meta.duplicates } : {}),
         // PERIOD_UNRECONCILED: let the payroll UI list/deep-link the days.
         ...(meta.unreconciled ? { unreconciled: meta.unreconciled } : {}),
         // NO_LONGER_ASSIGNED: name of the current assignee so the Stylist

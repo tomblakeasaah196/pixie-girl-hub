@@ -77,6 +77,29 @@ async function findDuplicate({
   return rows[0] || null;
 }
 
+/**
+ * The reference ids (e.g. payment ids) that already carry a non-deleted file
+ * with this exact content, for one reference_type. Used to spot the same
+ * payment screenshot being filed against a second payment.
+ */
+async function findReferenceIdsByHash({
+  client,
+  brand,
+  content_hash,
+  reference_type,
+}) {
+  const { rows } = await ex(client)(
+    `SELECT DISTINCT reference_id FROM shared.documents
+      WHERE business = $1
+        AND content_hash = $2
+        AND reference_type = $3
+        AND reference_id IS NOT NULL
+        AND is_deleted = false`,
+    [brand, content_hash, reference_type],
+  );
+  return rows.map((r) => r.reference_id);
+}
+
 async function findById({ client, brand, id }) {
   const { rows } = await ex(client)(
     `SELECT * FROM shared.documents WHERE document_id = $1 AND business = $2 AND is_deleted = false`,
@@ -259,6 +282,7 @@ module.exports = {
   nextNumber,
   insert,
   findDuplicate,
+  findReferenceIdsByHash,
   findById,
   listByReference,
   listByReferenceWithUploader,

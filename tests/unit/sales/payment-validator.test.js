@@ -32,16 +32,33 @@ describe("paymentCreate validator (Flexi Pay D13 — staff-recorded path)", () =
     expect(v.manual_bank_transaction_id).toBe("GTB-TXN-9981");
   });
 
-  it("rejects staff-recorded without a bank transaction id", () => {
-    expect(() =>
-      paymentCreate.parse({
-        method: "bank_transfer",
-        amount_ngn: 30000,
-        provider: "manual",
-        payment_path: "staff_recorded",
-        manual_bank_name: "GTBank",
-      }),
-    ).toThrow();
+  it("lets staff-recorded through without a reference (a proof screenshot may stand in — the service enforces one of the two)", () => {
+    const v = paymentCreate.parse({
+      method: "bank_transfer",
+      amount_ngn: 30000,
+      provider: "manual",
+      payment_path: "staff_recorded",
+      manual_bank_name: "GTBank",
+    });
+    expect(v.manual_bank_transaction_id).toBeUndefined();
+  });
+
+  it("reads confirm_duplicate from multipart strings", () => {
+    const base = {
+      method: "bank_transfer",
+      amount_ngn: 30000,
+      provider: "manual",
+      payment_path: "staff_recorded",
+      manual_bank_name: "GTBank",
+    };
+    expect(
+      paymentCreate.parse({ ...base, confirm_duplicate: "true" })
+        .confirm_duplicate,
+    ).toBe(true);
+    expect(
+      paymentCreate.parse({ ...base, confirm_duplicate: "false" })
+        .confirm_duplicate,
+    ).toBe(false);
   });
 
   it("rejects staff-recorded without a bank name", () => {

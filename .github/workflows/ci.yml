@@ -197,6 +197,14 @@ jobs:
             NODE_ENV=production npm run backfill:preorder-allocations \
               || echo "WARNING: pre-order allocation reconcile did not complete — re-run 'npm run backfill:preorder-allocations' on the VPS."
 
+            # File unmatched Nomba payments parked with no business under the
+            # business whose Nomba account they landed in, so they show in that
+            # business's POS Reconciliation tab. Idempotent (pending rows with
+            # no business only); best-effort, never fails the deploy.
+            echo "--- Filing unassigned Nomba payments under their business"
+            NODE_ENV=production npm run backfill:nomba-recon-brand -- --apply \
+              || echo "WARNING: Nomba reconciliation filing did not complete — re-run 'npm run backfill:nomba-recon-brand -- --apply' on the VPS."
+
             # ── Praxis AI knowledge refresh ────────────────────────
             # Rebuild Praxis's RAG corpus AFTER migrations so its knowledge of the
             # system (docs + LIVE database schema) matches this deploy — this is

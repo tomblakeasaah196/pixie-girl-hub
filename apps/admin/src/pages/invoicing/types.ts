@@ -404,10 +404,15 @@ export interface PaymentApplyInput {
    *  multipart alongside the fields, so the money and its evidence commit
    *  together — see lib/payment-proofs-api for the attach-later path. */
   proof?: File | null;
-  /** Required when the invoice bills a sales order — the payment is recorded
-   *  against that order (and mirrored back here) rather than applied here. */
+  /** For an invoice that bills a sales order — the payment is recorded
+   *  against that order (and mirrored back here) rather than applied here.
+   *  Bank name always; the reference OR a proof screenshot. */
   manual_bank_transaction_id?: string;
   manual_bank_name?: string;
+  /** One key per form submission (order-backed invoices). */
+  client_idempotency_key?: string;
+  /** Staff confirmed a possible duplicate is a different transfer. */
+  confirm_duplicate?: boolean;
 }
 
 export interface CreditNoteLineInput {

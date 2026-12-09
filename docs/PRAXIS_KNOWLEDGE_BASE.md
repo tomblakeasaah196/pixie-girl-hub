@@ -405,8 +405,11 @@ Care & Accessories is on or orders are waiting) · **POS Reconciliation** ·
   row says who sent it and why it couldn't be matched. Pick the suggested
   order (or search manually) and **Match** — this confirms the order's payment
   exactly as if the gateway had reported it directly — or **Ignore** a false
-  positive/duplicate/test with a short reason. A payment whose brand we
-  couldn't determine shows in a CEO-only cross-brand section until resolved.
+  positive/duplicate/test with a short reason. A bank transfer into a
+  business's Nomba account is listed in **that business's** tab automatically
+  (the Hub knows which account it landed in). Only a payment whose business we
+  genuinely couldn't determine shows in a CEO-only cross-brand section until
+  resolved.
   A **dollar** payment shows its **$** amount (it has no Naira figure until it's
   placed): the suggestions are the dollar orders whose balance it pays, and
   **Match** converts it at *that order's* locked rate and records it as a dollar
@@ -450,11 +453,23 @@ Care & Accessories is on or orders are waiting) · **POS Reconciliation** ·
 - *Record a payment against an order?* Open the order → **Record Payment**
   (in the action bar at the top, or on the **Payments** card). The form opens
   inline in the Payments card — you never have to open the invoice to accept
-  money. Enter the amount received, the bank's transaction reference and the
-  bank name (both required — Accounting reconciles them against the
-  bank-statement import), plus an optional note, then **Save Payment**. The
-  same payment lands on the order's invoice in the same instant, so the two
-  screens can never disagree on the balance.
+  money. Enter the amount received, the **bank the money went into** (always
+  required) and **either** the transfer's **transaction reference** from the
+  customer's receipt **or** a **screenshot of the receipt** in **Proof of
+  payment** (or both), plus an optional note, then **Save Payment**. The
+  reference is the long transaction number on the receipt — never the account
+  name (e.g. not "The Faitlyn Brand"). The same payment lands on the order's
+  invoice in the same instant, so the two screens can never disagree on the
+  balance. "Payment Recorded" only ever shows when the payment was saved.
+- *Record Payment says "This may already be recorded"?* Nothing has been saved
+  yet. The Hub found a payment that looks like the same money — the same
+  reference (on any order, including a Nomba transfer already matched), the
+  same screenshot, or (with no reference) the same amount from the same bank
+  today — and lists the order, amount and date. Check it: if it is the same
+  transfer, tap **Go back** and don't record it again; if it is genuinely a
+  different transfer, tap **Record anyway**. If you typed the account name
+  instead of the transaction reference, replace it with the reference from the
+  receipt (or leave it blank and attach the screenshot).
 - *Attach the customer's proof of payment (bank slip / transfer screenshot)?*
   Two ways, and both end up in the same place. **While recording the
   payment:** the Record Payment form has a **Proof of payment** field —
@@ -1469,8 +1484,10 @@ refunds, and a live view of who still owes us (accounts receivable ageing).
   still needs paying, record a refund.
 - *See who's overdue?* Invoicing → **Owed to Us** tab.
 - *Record a payment against an invoice?* Open the invoice → **Record Payment**.
-  For an invoice raised from a sales order, the amount, the bank's transaction
-  reference and the bank name are all required: that payment is recorded
+  For an invoice raised from a sales order, the amount and the bank the money
+  went into are required, plus **either** the transaction reference **or** a
+  screenshot of the customer's receipt (the same rule and the same
+  "This may already be recorded" check as on the order): that payment is recorded
   against the **order** (which owns the money) and mirrored back onto the
   invoice in the same instant, so the order's status, the stock, the books and
   the receipt all move together. Recording it from the order page does exactly
@@ -2385,8 +2402,10 @@ Use this as the fast lookup. Format: **task → module (group) → link**.
 - Convert a quotation to an order by hand → open the quote → Convert to Order
   (or Accept & Create Order on a sent/viewed quote)
 - Record a payment on an order → open the order → `/sales/orders/<id>` → Record
-  Payment (inline in the Payments card; needs the amount + bank reference +
-  bank name; settles the order's invoice at the same moment)
+  Payment (inline in the Payments card; needs the amount + the bank it went
+  into + the transaction reference OR a receipt screenshot; settles the
+  order's invoice at the same moment; a possible duplicate shows a warning
+  with Record anyway)
 - See who accepted a payment and when → open the order → `/sales/orders/<id>` →
   Payments ledger (also on the invoice's Payments list)
 - Attach the customer's proof of payment (bank slip / screenshot / PDF) → open

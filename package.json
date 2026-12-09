@@ -49,6 +49,7 @@
     "backfill:contact-country-codes": "node scripts/backfill-contact-country-codes.js",
     "backfill:styled-order-line-names": "node scripts/backfill-styled-order-line-names.js",
     "backfill:preorder-allocations": "node scripts/backfill-preorder-allocations.js",
+    "backfill:nomba-recon-brand": "node scripts/backfill-nomba-recon-brand.js",
     "repair:gateway-charge-credits": "node scripts/repair-gateway-charge-credits.js",
     "diag:instagram-echoes": "node scripts/diagnose-instagram-echoes.js",
     "diag:bg-removal": "node scripts/diag-bg-removal.js",

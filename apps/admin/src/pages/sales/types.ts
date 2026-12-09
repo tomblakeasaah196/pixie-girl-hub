@@ -600,12 +600,17 @@ export interface PaymentCreateInput {
   fx_rate_used?: number;
   fee_ngn?: number;
   payment_path?: PaymentPath;
-  // Flexi Pay (D13): staff-recorded bank transfer — mandatory bank reference +
-  // bank name; the recorder is stamped server-side.
+  // Flexi Pay (D13): staff-recorded bank transfer — bank name always, plus the
+  // bank reference OR a proof screenshot; the recorder is stamped server-side.
   manual_bank_transaction_id?: string;
   manual_bank_name?: string;
   notes?: string;
+  /** One key per form submission — a retry of the SAME submission is a
+   *  no-op; never derived from the bank reference. */
   client_idempotency_key?: string;
+  /** Staff saw the possible-duplicate warning and confirmed this is a
+   *  different transfer. */
+  confirm_duplicate?: boolean;
   /** Optional proof of payment. Sent as multipart alongside the fields, so
    *  the money and its evidence commit together — see
    *  lib/payment-proofs-api for the attach-later path. */

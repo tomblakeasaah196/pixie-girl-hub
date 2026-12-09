@@ -16,6 +16,7 @@ const {
   REVENUE_STATES_SQL,
   COLLECTION_EXCLUDED_STATES_SQL,
   SETTLED_PAYMENT_STATUSES_SQL,
+  notMovedPaymentSql,
 } = require("./order-status");
 
 // Orders that are dead (or in limbo) never receive an auto-allocation of
@@ -1683,7 +1684,10 @@ async function reportPayments({ brand, filters = {} }) {
  * @returns {Promise<{ cash_collected_ngn: string, payments: number }>}
  */
 async function reportCashCollected({ brand, filters = {} }) {
-  const where = [`p.status IN ${SETTLED_PAYMENT_STATUSES_SQL}`];
+  const where = [
+    `p.status IN ${SETTLED_PAYMENT_STATUSES_SQL}`,
+    notMovedPaymentSql("p."),
+  ];
   const params = [];
   let i = 1;
   if (filters.from) {

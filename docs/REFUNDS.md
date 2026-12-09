@@ -99,6 +99,36 @@ If the stock can't be put back, the cancellation fails rather than leaving a
 cancelled order with its units still counted as sold. A refund that does
 **not** cancel (e.g. a goodwill refund on a completed order) moves no stock.
 
+## Move to another order (Dec 2026)
+
+Method **Move to another order** (`order_transfer`) refunds the order and pays
+the money onto another open order **in the same transaction** — the owner's
+"use the refund to pay for another order". Nothing leaves the bank.
+
+* **Who receives it:** the same customer's open orders that still owe money by
+  default; **Another customer's order** is allowed with a required reason
+  (`transfer_reason`, kept on the refund and the audit row).
+* **Limits:** any amount the refund allows (with optional **Also cancel**), but
+  never more than the receiving order's `balance_due_ngn`. The receiving order
+  can't be draft / cancelled / refunded / failed / cancel-requested. Both
+  orders are locked `FOR UPDATE`.
+* **The receiving payment:** `sales.service.addPaymentInTx` on the refund's
+  transaction — method `wallet`, provider `order_transfer`, provider_reference
+  = the refund number, idempotency key `transfer:<refund id>`. It runs every
+  normal side effect (paid/part-paid status, stock draw, Studio job, invoice
+  mirror, order.paid) but posts **no capture journal**: the money is already
+  in Customer Deposits.
+* **Books:** the refund's credit side is **Customer Deposits 2400** on the
+  receiving order's customer instead of a bank account. For the same customer
+  the deposit part (DR 2400 / CR 2400 on one person) is netted away, so a
+  plain deposit move posts no journal; a reversed sale posts DR Sales Returns
+  (+VAT) / CR 2400. A different customer: DR 2400 (them) / CR 2400 (the other).
+* **Cash Collected:** a moved payment is not new cash —
+  `order-status.notMovedPaymentSql` keeps provider `order_transfer` out of every
+  cash-collected query, while it still counts toward the order's paid amount.
+
+Tests: `tests/unit/invoicing/refund-move-to-order.test.js`.
+
 ## Safety
 
 * Invoice + order rows locked (`FOR UPDATE`) before the figures are read.

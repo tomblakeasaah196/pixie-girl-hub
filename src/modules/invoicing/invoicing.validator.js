@@ -121,9 +121,21 @@ const refundRecord = z
       ])
       .optional(),
     reason: z.string().max(500).optional(),
-    method: z.enum(["bank_transfer", "cash", "paystack", "nomba", "opay", "stripe"]),
+    method: z.enum([
+      "bank_transfer",
+      "cash",
+      "paystack",
+      "nomba",
+      "opay",
+      "stripe",
+      // Pay it onto another order instead of sending it back (refund.service).
+      "order_transfer",
+    ]),
     reference: z.string().max(200).optional(),
     cancel_order: z.boolean().optional(),
+    target_order_id: z.string().uuid().optional(),
+    // Required (by the service) when the receiving order is another customer's.
+    transfer_reason: z.string().trim().max(500).optional(),
     idempotency_key: z.string().min(8).max(100).optional(),
   })
   .strict();

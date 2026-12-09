@@ -1442,7 +1442,18 @@ async function setDeliveryFee({ brand, user, request_id, id, fee_ngn }) {
 }
 
 async function addPayment({ brand, user, request_id, id, input }) {
-  return transaction(async (client) => {
+  return transaction((client) =>
+    addPaymentInTx({ client, brand, user, request_id, id, input }),
+  );
+}
+
+/**
+ * addPayment's body, on a caller's transaction. Payments → Refund → "Move to
+ * another order" (refund.service) uses it so the refund on one order and the
+ * payment on the other commit together or not at all.
+ */
+async function addPaymentInTx({ client, brand, user, request_id, id, input }) {
+  return (async () => {
     const order = await repo.findById({ client, brand, id });
     if (!order) throw new NotFoundError("Order");
     if (["cancelled", "refunded"].includes(order.status))
@@ -1467,6 +1478,13 @@ async function addPayment({ brand, user, request_id, id, input }) {
       input._internal_pod_remit === true &&
       input.method === "pay_on_delivery";
     const isStaffRecorded = input.payment_path === "staff_recorded";
+    // Money moved here from another order's refund (refund.service, method
+    // order_transfer). Only that service sets the flag — the HTTP validator
+    // is strict, so no request can. The money never left the business: the
+    // refund journal already credited it to Customer Deposits 2400, so this
+    // payment posts no capture journal of its own.
+    const isOrderTransfer =
+      input._internal_order_transfer === true && input.method === "wallet";
     // Staff-recorded evidence: the bank's transaction reference, a screenshot
     // of the customer's receipt, or both — at least one (owner decision
     // 2026-12-09). The bank name is always required.
@@ -1584,7 +1602,11 @@ async function addPayment({ brand, user, request_id, id, input }) {
           );
         }
       }
-    } else if (input.payment_path !== "gateway" && !isPodRemit) {
+    } else if (
+      input.payment_path !== "gateway" &&
+      !isPodRemit &&
+      !isOrderTransfer
+    ) {
       throw new AppError(
         "PAYMENT_PATH_BLOCKED",
         "Payments may only be recorded through an authorized payment gateway. Manual payment entry is disabled.",
@@ -1697,7 +1719,7 @@ async function addPayment({ brand, user, request_id, id, input }) {
     // reconcile. POD remittances are excluded — logistics posts the COD
     // clearing journals (collect → 1610, remit → bank) itself.
     const accounting = require("../accounting/accounting.service");
-    if (!isPodRemit) {
+    if (!isPodRemit && !isOrderTransfer) {
       await accounting.postEntry({
         client,
         brand,
@@ -2040,7 +2062,7 @@ async function addPayment({ brand, user, request_id, id, input }) {
       status: result.status,
     });
     return result;
-  });
+  })();
 }
 
 // ── Payment proofs (§6.13 Documents gateway) ─────────────────
@@ -4152,6 +4174,7 @@ module.exports = {
   createOrder,
   updateOrder,
   addPayment,
+  addPaymentInTx,
   listPaymentProofs,
   attachPaymentProof,
   downloadPaymentProof,

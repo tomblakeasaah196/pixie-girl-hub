@@ -60,7 +60,9 @@ export type RefundMethod =
   | "paystack"
   | "nomba"
   | "opay"
-  | "stripe";
+  | "stripe"
+  /** Not sent back: paid straight onto another order in the same step. */
+  | "order_transfer";
 
 export type ReminderType =
   | "pre_due"
@@ -263,6 +265,10 @@ export interface RefundInput {
   reference?: string;
   cancel_order?: boolean;
   idempotency_key?: string;
+  /** method order_transfer: the order that receives the money. */
+  target_order_id?: string;
+  /** Required when that order belongs to another customer. */
+  transfer_reason?: string;
 }
 
 export interface Receipt {

@@ -85,6 +85,7 @@ export const REFUND_METHOD_LABEL: Record<string, string> = {
   nomba: "Nomba",
   opay: "OPay",
   stripe: "Stripe",
+  order_transfer: "Moved to another order",
 };
 
 export function refundReasonLabel(category: string | null | undefined) {

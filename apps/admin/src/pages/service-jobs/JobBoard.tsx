@@ -2558,7 +2558,11 @@ export function JobBoard({ canCreate }: { canCreate: boolean }) {
   }
   const clearOrderFilter = () => {
     setTagQuery("");
-    setSeededOrder(null);
+    // seededOrder is deliberately NOT reset: the URL drops ?order a render
+    // later than this state update, and a reset here would re-seed the search
+    // box from the not-yet-removed param (the box kept "FLH-SO-0435" after
+    // Clear). Opening a different order's board still seeds, since its id
+    // differs.
     setSp((p) => {
       const next = new URLSearchParams(p);
       next.delete("order");

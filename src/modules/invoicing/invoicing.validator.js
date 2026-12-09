@@ -61,8 +61,15 @@ const paymentApply = z
     amount_applied_ngn: z.coerce.number().positive(),
     sales_order_payment_id: z.string().uuid().optional(),
     notes: z.string().max(500).optional(),
-    manual_bank_transaction_id: z.string().min(3).max(200).optional(),
+    manual_bank_transaction_id: z.string().trim().min(3).max(200).optional(),
     manual_bank_name: z.string().min(2).max(120).optional(),
+    // Order-backed invoices route through sales.addPayment: one key per form
+    // submission (a retry of the same submission is a no-op), and the
+    // possible-duplicate confirmation. Multipart sends booleans as strings.
+    client_idempotency_key: z.string().max(120).optional(),
+    confirm_duplicate: z
+      .preprocess((x) => x === true || x === "true", z.boolean())
+      .optional(),
   })
   .strict();
 

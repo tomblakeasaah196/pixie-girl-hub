@@ -85,6 +85,11 @@ import type { OrderServiceJob, RestoreShortLine } from "./api";
 import { ChangeOrderModal } from "./ChangeOrderModal";
 import { OrderRefundsCard } from "./OrderRefundsCard";
 import {
+  DuplicatePaymentWarning,
+  duplicatesFromError,
+  type DuplicatePayment,
+} from "./DuplicatePaymentWarning";
+import {
   PaymentProofs,
   ProofBadge,
   ProofPicker,
@@ -356,6 +361,15 @@ export function OrderDetailPage() {
   const [payBankName, setPayBankName] = useState("");
   const [payNotes, setPayNotes] = useState("");
   const [payError, setPayError] = useState<string | null>(null);
+  // Payments that look like this same money (API 409) — shown with a
+  // "Record anyway" confirmation instead of saving or failing silently.
+  const [payDuplicates, setPayDuplicates] = useState<
+    DuplicatePayment[] | null
+  >(null);
+  // One idempotency key per submission: a retry of the SAME submission (e.g.
+  // after a timeout) is recognised, while two different transfers that happen
+  // to share a typed reference are not mistaken for one another.
+  const [payKey, setPayKey] = useState(() => crypto.randomUUID());
 
   // Return to the list, keeping the source row highlighted (?order=<id>).
   const goBack = () => {
@@ -401,10 +415,12 @@ export function OrderDetailPage() {
   };
 
   // Record money the customer has already sent. Only the staff-recorded bank
-  // transfer path is open to manual entry (gateway payments arrive by webhook),
-  // so the bank's transaction reference is mandatory — it's what Accounting
-  // reconciles against the bank-statement import.
-  const handleRecordPayment = async () => {
+  // transfer path is open to manual entry (gateway payments arrive by webhook).
+  // Evidence: the bank's transaction reference OR a screenshot of the
+  // customer's receipt (or both), plus the bank name. A possible duplicate
+  // comes back as a warning to confirm — the toast below only ever fires when
+  // the API actually saved the payment.
+  const handleRecordPayment = async (confirmDuplicate = false) => {
     if (!orderId || !order) return;
     setPayError(null);
     const amount = Number(payAmount);
@@ -412,8 +428,15 @@ export function OrderDetailPage() {
       setPayError("Enter the amount received.");
       return;
     }
-    if (!payBankRef.trim() || !payBankName.trim()) {
-      setPayError("The bank reference and bank name are both required.");
+    if (!payBankName.trim()) {
+      setPayError("Enter the bank the money went into (e.g. Access Bank).");
+      return;
+    }
+    const ref = payBankRef.trim();
+    if (!ref && !payProof) {
+      setPayError(
+        "Enter the transfer's reference, or attach a screenshot of the customer's receipt.",
+      );
       return;
     }
     try {
@@ -422,10 +445,11 @@ export function OrderDetailPage() {
         amount_ngn: amount,
         provider: "manual",
         payment_path: "staff_recorded",
-        manual_bank_transaction_id: payBankRef.trim(),
+        manual_bank_transaction_id: ref || undefined,
         manual_bank_name: payBankName.trim(),
         notes: payNotes.trim() || undefined,
-        client_idempotency_key: `manual:${orderId}:${payBankRef.trim()}`,
+        client_idempotency_key: `manual:${orderId}:${payKey}`,
+        confirm_duplicate: confirmDuplicate || undefined,
         proof: payProof,
       });
       setShowPayForm(false);
@@ -434,12 +458,20 @@ export function OrderDetailPage() {
       setPayBankName("");
       setPayNotes("");
       setPayProof(null);
+      setPayDuplicates(null);
+      setPayKey(crypto.randomUUID());
       fireToast(
         "Payment Recorded",
         `${money(amount)} accepted on ${order.order_number} — logged under your name, and the invoice is updated too.`,
         "payment",
       );
     } catch (err) {
+      const dupes = duplicatesFromError(err);
+      if (dupes) {
+        setPayDuplicates(dupes);
+        return;
+      }
+      setPayDuplicates(null);
       const msg =
         err instanceof Error ? err.message : "Couldn't record the payment.";
       setPayError(msg);
@@ -1648,23 +1680,35 @@ export function OrderDetailPage() {
                           >
                             <NumberField
                               value={payAmount}
-                              onChange={setPayAmount}
+                              onChange={(v) => {
+                                setPayAmount(v);
+                                setPayDuplicates(null);
+                              }}
                               placeholder="0.00"
                               suffix="NGN"
                             />
                           </Field>
-                          <Field label="Bank transaction reference">
+                          <Field
+                            label="Transaction reference"
+                            hint="from the receipt — or attach a screenshot below"
+                          >
                             <TextInput
                               value={payBankRef}
-                              onChange={(e) => setPayBankRef(e.target.value)}
-                              placeholder="e.g. GTB/2026/00123"
+                              onChange={(e) => {
+                                setPayBankRef(e.target.value);
+                                setPayDuplicates(null);
+                              }}
+                              placeholder="e.g. 000013261209145501234567"
                             />
                           </Field>
-                          <Field label="Bank name">
+                          <Field label="Bank the money went into">
                             <TextInput
                               value={payBankName}
-                              onChange={(e) => setPayBankName(e.target.value)}
-                              placeholder="e.g. GTBank"
+                              onChange={(e) => {
+                                setPayBankName(e.target.value);
+                                setPayDuplicates(null);
+                              }}
+                              placeholder="e.g. Access Bank"
                             />
                           </Field>
                           <Field label="Notes" hint="optional">
@@ -1674,10 +1718,20 @@ export function OrderDetailPage() {
                               placeholder="Payment note"
                             />
                           </Field>
-                          <Field label="Proof of payment" hint="optional">
+                          <Field
+                            label="Proof of payment"
+                            hint={
+                              payBankRef.trim()
+                                ? "optional"
+                                : "required without a reference"
+                            }
+                          >
                             <ProofPicker
                               file={payProof}
-                              onChange={setPayProof}
+                              onChange={(f) => {
+                                setPayProof(f);
+                                setPayDuplicates(null);
+                              }}
                               onError={setPayError}
                             />
                           </Field>
@@ -1686,6 +1740,14 @@ export function OrderDetailPage() {
                           <p className="text-[12px] text-danger mt-3">
                             {payError}
                           </p>
+                        )}
+                        {payDuplicates && (
+                          <DuplicatePaymentWarning
+                            duplicates={payDuplicates}
+                            saving={addPayment.isPending}
+                            onConfirm={() => handleRecordPayment(true)}
+                            onCancel={() => setPayDuplicates(null)}
+                          />
                         )}
                         <div className="flex items-start gap-1.5 text-[11px] text-text-faint mt-3">
                           <UserCheck className="w-3.5 h-3.5 mt-[1px] shrink-0" />
@@ -1701,8 +1763,12 @@ export function OrderDetailPage() {
                           <Button
                             variant="primary"
                             size="sm"
-                            onClick={handleRecordPayment}
-                            disabled={addPayment.isPending || !payAmount}
+                            onClick={() => handleRecordPayment()}
+                            disabled={
+                              addPayment.isPending ||
+                              !payAmount ||
+                              !!payDuplicates
+                            }
                           >
                             {addPayment.isPending ? "Saving…" : "Save Payment"}
                           </Button>
@@ -1713,6 +1779,7 @@ export function OrderDetailPage() {
                               setShowPayForm(false);
                               setPayError(null);
                               setPayProof(null);
+                              setPayDuplicates(null);
                             }}
                           >
                             Cancel

@@ -955,11 +955,17 @@ async function recordPayment({ brand, user, request_id, id, input }) {
         "This invoice is already settled in full.",
         409,
       );
-    if (!input.manual_bank_transaction_id || !input.manual_bank_name)
+    // Bank name always; the reference OR a proof screenshot — sales.addPayment
+    // enforces that pair (and the possible-duplicate warning) for both screens.
+    if (!input.manual_bank_name)
       throw new AppError(
-        "MANUAL_REF_REQUIRED",
-        "A bank transaction reference and bank name are required to record a manual payment",
+        "MANUAL_BANK_REQUIRED",
+        "The bank name is required to record a manual payment",
         422,
+        {
+          user_message:
+            "Enter the bank the money went into (e.g. Access Bank).",
+        },
       );
     // Never let the invoice screen push the order past its own balance — the
     // order carries charges (delivery fee, styling) the proforma may not.
@@ -974,7 +980,7 @@ async function recordPayment({ brand, user, request_id, id, input }) {
         `Payment exceeds the order's outstanding balance of ${toCurrencyString(money(order.balance_due_ngn || 0))}.`,
         422,
       );
-    const ref = String(input.manual_bank_transaction_id).trim();
+    const ref = String(input.manual_bank_transaction_id || "").trim();
     await salesService.addPayment({
       brand,
       user,
@@ -985,12 +991,15 @@ async function recordPayment({ brand, user, request_id, id, input }) {
         provider: "manual",
         amount_ngn: toCurrencyString(amount),
         payment_path: "staff_recorded",
-        manual_bank_transaction_id: ref,
+        manual_bank_transaction_id: ref || undefined,
         manual_bank_name: String(input.manual_bank_name).trim(),
         notes:
           input.notes ||
           `Recorded from invoice ${existing.invoice_number}`,
-        client_idempotency_key: `manual:${existing.order_id}:${ref}`,
+        // One key per submission from the form; never derived from the bank
+        // reference (two different transfers can share a typed reference).
+        client_idempotency_key: input.client_idempotency_key || undefined,
+        confirm_duplicate: input.confirm_duplicate === true,
         // Optional bank slip, recorded in the same commit as the money. An
         // order-backed invoice applies its payment THROUGH the order, so the
         // proof hangs off the sales order payment — upload it here and the

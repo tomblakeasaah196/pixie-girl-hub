@@ -252,7 +252,7 @@ describe("recordPayment — settlement journal", () => {
     );
   });
 
-  test("order-backed payment refuses to record without a bank reference", async () => {
+  test("order-backed payment refuses to record without the bank name", async () => {
     repo.findById.mockResolvedValue({
       ...STANDALONE,
       order_id: "ord-1",
@@ -265,8 +265,36 @@ describe("recordPayment — settlement journal", () => {
         id: "inv-1",
         input: { amount_applied_ngn: "100000.00" },
       }),
-    ).rejects.toMatchObject({ code: "MANUAL_REF_REQUIRED" });
+    ).rejects.toMatchObject({ code: "MANUAL_BANK_REQUIRED" });
     expect(salesService.addPayment).not.toHaveBeenCalled();
+  });
+
+  test("order-backed payment passes the submission key and duplicate confirmation through", async () => {
+    repo.findById.mockResolvedValue({
+      ...STANDALONE,
+      order_id: "ord-1",
+      status: "sent",
+    });
+    await service.recordPayment({
+      brand: "pixiegirl",
+      user: USER,
+      id: "inv-1",
+      input: {
+        amount_applied_ngn: "100000.00",
+        manual_bank_name: "Access Bank",
+        client_idempotency_key: "manual:ord-1:sub-1",
+        confirm_duplicate: true,
+      },
+    });
+    expect(salesService.addPayment).toHaveBeenCalledWith(
+      expect.objectContaining({
+        input: expect.objectContaining({
+          manual_bank_transaction_id: undefined,
+          client_idempotency_key: "manual:ord-1:sub-1",
+          confirm_duplicate: true,
+        }),
+      }),
+    );
   });
 
   test("order-backed payment cannot exceed the ORDER's balance", async () => {

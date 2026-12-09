@@ -800,6 +800,39 @@ async function parkUnmatchedPayment({
 }
 
 /**
+ * Which business owns the Nomba account a delivery landed in, from the
+ * `data.merchant` block Nomba signs (userId / walletId) compared with each
+ * business's configured Nomba account id. Only an unambiguous single match
+ * counts — if both businesses fall back to the same legacy account id, the
+ * answer stays null exactly as before.
+ *
+ * Why: a bank transfer INTO the Nomba account (POS-BY_TRANS-…) carries no
+ * order number and is not returned by the checkout re-verify, so it used to
+ * park with no business at all — invisible in each business's Sales → POS
+ * Reconciliation tab, only in the CEO cross-business queue (18 such transfers
+ * piled up in Dec 2026). The money is already in a known account; file it.
+ */
+async function brandForNombaMerchant(merchant) {
+  const ids = [merchant && merchant.userId, merchant && merchant.walletId]
+    .filter(Boolean)
+    .map((v) => String(v).trim().toLowerCase());
+  if (!ids.length) return null;
+  const gateways = require("./payment-gateways.service");
+  const hits = [];
+  for (const b of VALID_BRANDS) {
+    let creds = null;
+    try {
+      creds = await gateways.resolveCredentials({ brand: b, provider: "nomba" });
+    } catch {
+      creds = null;
+    }
+    const acct = creds && creds.account_id;
+    if (acct && ids.includes(String(acct).trim().toLowerCase())) hits.push(b);
+  }
+  return hits.length === 1 ? hits[0] : null;
+}
+
+/**
  * A reference minted by Settings → Payment gateways → Test connection
  * ("TEST-FAITLYNHAIR-1753…"). It is a REAL ₦100 checkout on a live account, so
  * if anyone pays it a real webhook arrives — with no order behind it, forever.
@@ -1164,6 +1197,14 @@ async function confirmNombaCharge(log) {
     } catch {
       // not this brand's transaction — try the next
     }
+  }
+
+  // Still no business (a bank transfer into the account carries no order
+  // number and isn't a checkout the re-verify can find): file it under the
+  // business whose Nomba account it landed in, so it parks in THAT business's
+  // reconciliation queue rather than nobody's.
+  if (!resolvedBrand) {
+    resolvedBrand = await brandForNombaMerchant(evt.data && evt.data.merchant);
   }
 
   // If we couldn't verify via API but the event_type is payment_success,
@@ -1679,4 +1720,7 @@ module.exports = {
   recordGatewayPayment,
   paystackAmounts,
   splitGatewayCharge,
+  // Exposed for scripts/backfill-nomba-recon-brand.js (files the transfers
+  // that parked with no business before this existed).
+  brandForNombaMerchant,
 };

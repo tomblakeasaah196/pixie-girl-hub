@@ -25,6 +25,11 @@ import {
 import { FormGrid, Field, TextInput } from "@/components/ui/Form";
 import { usePaymentSettings, useOrder } from "@/pages/sales/hooks";
 import { ApplyCouponPanel } from "@/pages/sales/ApplyCouponPanel";
+import {
+  DuplicatePaymentWarning,
+  duplicatesFromError,
+  type DuplicatePayment,
+} from "@/pages/sales/DuplicatePaymentWarning";
 import { useAuthStore } from "@/stores/auth";
 import { useToastStore } from "@/components/notifications/NotificationToast";
 import { toastReport } from "@/lib/error-report";
@@ -132,6 +137,12 @@ export function InvoiceDetail({
   const [payBankRef, setPayBankRef] = useState("");
   const [payBankName, setPayBankName] = useState("");
   const [payError, setPayError] = useState<string | null>(null);
+  // Possible duplicates (API 409) awaiting "Record anyway", and one
+  // idempotency key per submission — see the order drawer for the why.
+  const [payDuplicates, setPayDuplicates] = useState<
+    DuplicatePayment[] | null
+  >(null);
+  const [payKey, setPayKey] = useState(() => crypto.randomUUID());
   const [showReceiptForm, setShowReceiptForm] = useState(false);
   const [receiptAmount, setReceiptAmount] = useState("");
   const [receiptMethod, setReceiptMethod] = useState("bank_transfer");
@@ -238,14 +249,22 @@ export function InvoiceDetail({
   // An order-backed invoice doesn't hold the money — its order does. The
   // payment is sent to that order, which books the cash, moves the order's
   // status and mirrors the balance straight back onto this invoice in the same
-  // commit. That's why the bank reference is mandatory here exactly as it is on
-  // the order drawer: it's the same staff-recorded payment, entered from the
-  // other screen.
-  const handleRecordPayment = async () => {
+  // commit. That's why the same evidence rule applies here as on the order
+  // drawer (bank name, plus the reference OR a receipt screenshot): it's the
+  // same staff-recorded payment, entered from the other screen — including the
+  // possible-duplicate warning with "Record anyway".
+  const handleRecordPayment = async (confirmDuplicate = false) => {
     if (!payAmount || !invoice) return;
     setPayError(null);
-    if (isOrderBacked && (!payBankRef.trim() || !payBankName.trim())) {
-      setPayError("The bank reference and bank name are both required.");
+    const ref = payBankRef.trim();
+    if (isOrderBacked && !payBankName.trim()) {
+      setPayError("Enter the bank the money went into (e.g. Access Bank).");
+      return;
+    }
+    if (isOrderBacked && !ref && !payProof) {
+      setPayError(
+        "Enter the transfer's reference, or attach a screenshot of the customer's receipt.",
+      );
       return;
     }
     try {
@@ -255,8 +274,10 @@ export function InvoiceDetail({
         proof: payProof,
         ...(isOrderBacked
           ? {
-              manual_bank_transaction_id: payBankRef.trim(),
+              manual_bank_transaction_id: ref || undefined,
               manual_bank_name: payBankName.trim(),
+              client_idempotency_key: `manual:${invoice.order_id}:${payKey}`,
+              confirm_duplicate: confirmDuplicate || undefined,
             }
           : {}),
       });
@@ -266,6 +287,8 @@ export function InvoiceDetail({
       setPayBankRef("");
       setPayBankName("");
       setPayProof(null);
+      setPayDuplicates(null);
+      setPayKey(crypto.randomUUID());
       fireToast(
         "Payment Recorded",
         isOrderBacked
@@ -273,6 +296,12 @@ export function InvoiceDetail({
           : `₦${Number(payAmount).toLocaleString()} applied to the invoice.`,
       );
     } catch (err) {
+      const dupes = duplicatesFromError(err);
+      if (dupes) {
+        setPayDuplicates(dupes);
+        return;
+      }
+      setPayDuplicates(null);
       const msg =
         err instanceof Error ? err.message : "Failed to record the payment.";
       setPayError(msg);
@@ -538,25 +567,37 @@ export function InvoiceDetail({
                   <Field label="Amount (NGN)">
                     <NumberField
                       value={payAmount}
-                      onChange={setPayAmount}
+                      onChange={(v) => {
+                        setPayAmount(v);
+                        setPayDuplicates(null);
+                      }}
                       placeholder="0.00"
                       suffix="NGN"
                     />
                   </Field>
                   {isOrderBacked && (
                     <>
-                      <Field label="Bank transaction reference">
+                      <Field
+                        label="Transaction reference"
+                        hint="from the receipt — or attach a screenshot below"
+                      >
                         <TextInput
                           value={payBankRef}
-                          onChange={(e) => setPayBankRef(e.target.value)}
-                          placeholder="e.g. GTB/2026/00123"
+                          onChange={(e) => {
+                            setPayBankRef(e.target.value);
+                            setPayDuplicates(null);
+                          }}
+                          placeholder="e.g. 000013261209145501234567"
                         />
                       </Field>
-                      <Field label="Bank name">
+                      <Field label="Bank the money went into">
                         <TextInput
                           value={payBankName}
-                          onChange={(e) => setPayBankName(e.target.value)}
-                          placeholder="e.g. GTBank"
+                          onChange={(e) => {
+                            setPayBankName(e.target.value);
+                            setPayDuplicates(null);
+                          }}
+                          placeholder="e.g. Access Bank"
                         />
                       </Field>
                     </>
@@ -573,16 +614,34 @@ export function InvoiceDetail({
                       data-form-type="other"
                     />
                   </Field>
-                  <Field label="Proof of payment" hint="optional">
+                  <Field
+                    label="Proof of payment"
+                    hint={
+                      isOrderBacked && !payBankRef.trim()
+                        ? "required without a reference"
+                        : "optional"
+                    }
+                  >
                     <ProofPicker
                       file={payProof}
-                      onChange={setPayProof}
+                      onChange={(f) => {
+                        setPayProof(f);
+                        setPayDuplicates(null);
+                      }}
                       onError={setPayError}
                     />
                   </Field>
                 </FormGrid>
                 {payError && (
                   <p className="text-[12px] text-danger mt-3">{payError}</p>
+                )}
+                {payDuplicates && (
+                  <DuplicatePaymentWarning
+                    duplicates={payDuplicates}
+                    saving={recordPayment.isPending}
+                    onConfirm={() => handleRecordPayment(true)}
+                    onCancel={() => setPayDuplicates(null)}
+                  />
                 )}
                 <div className="flex items-start gap-1.5 text-[11px] text-text-faint mt-3">
                   <UserCheck className="w-3.5 h-3.5 mt-[1px] shrink-0" />
@@ -600,8 +659,10 @@ export function InvoiceDetail({
                   <Button
                     variant="primary"
                     size="sm"
-                    onClick={handleRecordPayment}
-                    disabled={recordPayment.isPending || !payAmount}
+                    onClick={() => handleRecordPayment()}
+                    disabled={
+                      recordPayment.isPending || !payAmount || !!payDuplicates
+                    }
                   >
                     {recordPayment.isPending ? "Saving…" : "Save Payment"}
                   </Button>
@@ -612,6 +673,7 @@ export function InvoiceDetail({
                       setShowPayForm(false);
                       setPayError(null);
                       setPayProof(null);
+                      setPayDuplicates(null);
                     }}
                   >
                     Cancel

@@ -1000,6 +1000,76 @@ async function findReconcilablePosOrders({
   );
   return rows;
 }
+/**
+ * Payments that may be the SAME money a staff member is about to record by
+ * hand — so the Record Payment form can warn ("already on FLH-SO-0437 —
+ * ₦1,400,000, 8 Dec") instead of silently skipping or double-counting.
+ *
+ *   • reference      — any payment, any order, any provider, whose bank
+ *                      reference or gateway reference is this text (case and
+ *                      surrounding spaces ignored). Catches both a reused bank
+ *                      reference and a Nomba transfer already matched to an
+ *                      order being recorded again by hand.
+ *   • payment_ids    — payments whose proof screenshot is the identical file.
+ *   • same-day check — only when there is NO reference: another manual payment
+ *                      of the same amount from the same bank, today (Lagos).
+ *
+ * Read-only. Returns at most `limit` rows, newest first, each naming its order.
+ */
+async function findPossibleDuplicatePayments({
+  client,
+  brand,
+  reference = null,
+  payment_ids = [],
+  amount_ngn = null,
+  bank_name = null,
+  limit = 5,
+}) {
+  const ref = reference ? String(reference).trim() : "";
+  const bank = bank_name ? String(bank_name).trim() : "";
+  const conds = [];
+  const params = [];
+  if (ref) {
+    params.push(ref);
+    const n = params.length;
+    conds.push(
+      `(lower(btrim(p.manual_bank_transaction_id)) = lower($${n})
+        OR lower(btrim(p.provider_reference)) = lower($${n}))`,
+    );
+  }
+  if (payment_ids.length) {
+    params.push(payment_ids);
+    conds.push(`p.payment_id = ANY($${params.length}::uuid[])`);
+  }
+  if (!ref && amount_ngn !== null && bank) {
+    params.push(String(amount_ngn), bank);
+    const a = params.length - 1;
+    const b = params.length;
+    conds.push(
+      `(p.provider = 'manual'
+        AND p.amount_ngn = $${a}::numeric
+        AND lower(btrim(p.manual_bank_name)) = lower($${b})
+        AND (p.recorded_at AT TIME ZONE 'Africa/Lagos')::date
+            = (now() AT TIME ZONE 'Africa/Lagos')::date)`,
+    );
+  }
+  if (!conds.length) return [];
+  params.push(limit);
+  const { rows } = await ex(client)(
+    `SELECT p.payment_id, p.payment_number, p.provider, p.provider_reference,
+            p.amount_ngn, p.recorded_at, p.manual_bank_transaction_id,
+            p.manual_bank_name,
+            o.order_id, o.order_number
+       FROM ${t(brand, "sales_order_payments")} p
+       JOIN ${t(brand, "sales_orders")} o ON o.order_id = p.order_id
+      WHERE ${conds.join(" OR ")}
+      ORDER BY p.recorded_at DESC
+      LIMIT $${params.length}`,
+    params,
+  );
+  return rows;
+}
+
 async function paymentExistsByProviderRef({
   client,
   brand,
@@ -2147,6 +2217,7 @@ module.exports = {
   listPayments,
   findReconcilablePosOrders,
   paymentExistsByProviderRef,
+  findPossibleDuplicatePayments,
   recordGatewayCheckout,
   findGatewayCheckout,
   paymentExistsForNombaLedgerRefs,

@@ -31,6 +31,7 @@
 
 "use strict";
 
+const crypto = require("crypto");
 const documents = require("./documents.service");
 const repo = require("./documents.repo");
 const storage = require("../../services/storage.service");
@@ -137,11 +138,40 @@ async function list({ client, brand, reference_type, reference_id }) {
 }
 
 /**
+ * Validate and compress a proof ONCE, and fingerprint it exactly the way
+ * documents.store() will (sha256 of the stored bytes). Lets the record-payment
+ * path check "has this very screenshot already been filed against another
+ * payment?" before booking any money, then hand the same prepared file to
+ * attach() without compressing it twice.
+ */
+async function prepare(file) {
+  assertAcceptable(file);
+  const shrunk = await compressUpload(file);
+  const content_hash = crypto
+    .createHash("sha256")
+    .update(shrunk.buffer)
+    .digest("hex");
+  return { shrunk, content_hash };
+}
+
+/** Order-payment ids that already carry this exact proof file. */
+async function paymentsWithSameFile({ client, brand, prepared }) {
+  if (!prepared || !prepared.content_hash) return [];
+  return repo.findReferenceIdsByHash({
+    client,
+    brand,
+    content_hash: prepared.content_hash,
+    reference_type: REF_ORDER_PAYMENT,
+  });
+}
+
+/**
  * Attach a file to a payment.
  *
  * Pass `client` to run inside the caller's transaction — that is how the
  * record-payment path attaches a slip in the SAME commit that books the money,
- * so a payment can never exist with a proof that half-saved.
+ * so a payment can never exist with a proof that half-saved. Pass `prepared`
+ * (from prepare()) to reuse an already-compressed file.
  */
 async function attach({
   client,
@@ -151,10 +181,11 @@ async function attach({
   reference_type,
   reference_id,
   file,
+  prepared = null,
   title,
 }) {
   assertReference(reference_type);
-  assertAcceptable(file);
+  if (!prepared) assertAcceptable(file);
 
   const existing = await repo.listByReference({
     client,
@@ -174,7 +205,7 @@ async function attach({
 
   // Phone photos are large and often HEIC. Compress and convert so the slip
   // renders in every browser and doesn't cost a megabyte to open on data.
-  const shrunk = await compressUpload(file);
+  const shrunk = prepared ? prepared.shrunk : await compressUpload(file);
   const doc = await documents.store({
     client,
     brand,
@@ -244,6 +275,8 @@ module.exports = {
   MAX_PER_PAYMENT,
   MAX_UPLOAD_BYTES,
   list,
+  prepare,
+  paymentsWithSameFile,
   attach,
   download,
   remove,

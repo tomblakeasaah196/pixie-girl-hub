@@ -430,8 +430,8 @@ Care & Accessories is on or orders are waiting) · **POS Reconciliation** ·
   executives — the CEO, the owner and the COO (the `chief_operating_officer`
   role)** get an **Overpayment on <order>** notification, so the decision never
   waits on a Finance team that isn't staffed. The excess is the customer's money
-  held in **Customer Deposits 2400** — refund it, or keep it as credit for their
-  next order. To refund it, tap the **In credit** pill (or **Process Refund** in
+  held in **Customer Deposits 2400** — refund it, or move it onto their next
+  order (Refund → **Move to another order**, below). To refund it, tap the **In credit** pill (or **Process Refund** in
   the order's **Refunds** card): the excess is pre-filled; once it's recorded
   the pill clears by itself. A few cents over (rounding a dollar total) never counts as an
   overpayment.
@@ -1486,6 +1486,19 @@ refunds, and a live view of who still owes us (accounts receivable ageing).
   kept as the cancellation fee. If the customer already asked to cancel, the
   switch is forced on and the refund settles that request. Dispatched or
   completed orders can't be cancelled — refund without cancelling.
+- *Use a refund to pay for another order (like a credit note)?* Open the
+  refund form as above (Invoicing → **Refunds** → **Refund**, or the order's
+  **Refunds** card → **Process Refund**) → under **How was it sent back?** tap
+  **Move to another order**. Pick the order to pay: the customer's own open
+  orders that still owe money are listed. To pay **another customer's** order
+  (e.g. a mum paying for her daughter), turn on **Another customer's order**,
+  search by order # or name, and say **why** (required). Enter the amount (no
+  more than that order owes), optionally **Also cancel order …** (stock goes
+  back, as with any refund), then **Move ₦… to FLH-SO-…**. One step: the money
+  comes off the first order and is recorded as a payment on the second (it
+  shows there as **Moved from FLH-SO-… (FLH-RF-…)**), both invoices update, and
+  no money leaves the bank. It does **not** count as new cash in **Cash
+  Collected**. Create the new order first if it doesn't exist yet.
 - *Where do I see refunds?* Invoicing → **Refunds** (search by customer, order,
   invoice or transaction ID; refund numbers look like **FLH-RF-0001**), and on
   each order's **Refunds** card. Old **credit notes** (CN numbers) still show

@@ -1834,12 +1834,21 @@ export function OrderDetailPage() {
                                   )}
                                   <ProofBadge count={p.proof_count} />
                                 </div>
-                                <div className="text-[11px] text-text-faint capitalize">
-                                  {p.method.replace(/_/g, " ")}
-                                  {p.manual_bank_name
-                                    ? ` · ${p.manual_bank_name}`
-                                    : ""}
-                                </div>
+                                {p.provider === "order_transfer" ? (
+                                  // Refund → "Move to another order": the
+                                  // customer's money came from another order,
+                                  // no new cash. notes = "Moved from <order> (<refund #>)".
+                                  <div className="text-[11px] text-text-faint">
+                                    {p.notes ?? "Moved from another order"}
+                                  </div>
+                                ) : (
+                                  <div className="text-[11px] text-text-faint capitalize">
+                                    {p.method.replace(/_/g, " ")}
+                                    {p.manual_bank_name
+                                      ? ` · ${p.manual_bank_name}`
+                                      : ""}
+                                  </div>
+                                )}
                               </div>
                               <div className="text-right shrink-0">
                                 <MoneyText ngn={Number(p.amount_ngn)} />

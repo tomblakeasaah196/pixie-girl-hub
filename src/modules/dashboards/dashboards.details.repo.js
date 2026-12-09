@@ -19,6 +19,7 @@ const { t } = require("../../config/brands");
 // One definition of "cash in" across every surface (see dashboards.metrics.repo).
 const {
   SETTLED_PAYMENT_STATUSES_SQL,
+  notMovedPaymentSql,
 } = require("../sales/order-status");
 const metrics = require("./dashboards.metrics.repo");
 
@@ -66,7 +67,7 @@ async function payments({ brand, from, to, limit, offset }) {
   // The drill-down behind the Cash Collected tile, so it uses the SAME
   // predicate as that tile (captured/authorised rows, dated by when the money
   // landed) — otherwise the listed rows would not sum to the figure.
-  const w = `WHERE p.status IN ${SETTLED_PAYMENT_STATUSES_SQL}
+  const w = `WHERE p.status IN ${SETTLED_PAYMENT_STATUSES_SQL} AND ${notMovedPaymentSql("p.")}
         AND COALESCE(p.captured_at, p.recorded_at) BETWEEN $1 AND $2`;
   return paged(
     `SELECT p.payment_number, COALESCE(p.captured_at, p.recorded_at) AS captured_at, o.order_number,

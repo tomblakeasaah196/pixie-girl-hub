@@ -22,6 +22,8 @@ import { cn } from "@/lib/cn";
 import { useInvoices, useRecordRefund, useRefundQuote } from "./hooks";
 import { INVOICE_STATUS, REFUND_REASON_OPTIONS } from "./constants";
 import type { Invoice, Refund, RefundMethod, RefundReasonCategory } from "./types";
+import { MoveToOrderPicker } from "./MoveToOrderPicker";
+import type { SalesOrder } from "@/pages/sales/types";
 
 const num = (v: string | number | null | undefined) => Number(v ?? 0) || 0;
 
@@ -185,6 +187,10 @@ export function RefundDrawer({
   const [method, setMethod] = useState<RefundMethod | "">("");
   const [reference, setReference] = useState("");
   const [cancelOrder, setCancelOrder] = useState(false);
+  // "Move to another order": the order that receives the money.
+  const [target, setTarget] = useState<SalesOrder | null>(null);
+  const [otherCustomer, setOtherCustomer] = useState(false);
+  const [transferReason, setTransferReason] = useState("");
   const [error, setError] = useState<string | null>(null);
   // One key per attempt: a double tap or a retried request records once.
   const [idemKey, setIdemKey] = useState(() => crypto.randomUUID());
@@ -218,6 +224,9 @@ export function RefundDrawer({
         setMethod("");
         setReference("");
         setCancelOrder(false);
+        setTarget(null);
+        setOtherCustomer(false);
+        setTransferReason("");
         setError(null);
       }
       return;
@@ -231,6 +240,9 @@ export function RefundDrawer({
     setMethod(quote.default_method);
     setReference("");
     setCancelOrder(quote.must_cancel_order);
+    setTarget(null);
+    setOtherCustomer(false);
+    setTransferReason("");
     setError(null);
     setIdemKey(crypto.randomUUID());
   }, [open, quote, selectedId]);
@@ -238,14 +250,25 @@ export function RefundDrawer({
   const refundable = num(quote?.refundable_ngn);
   const overpaid = num(quote?.overpaid_ngn);
   const amt = num(amount);
+  const isMove = method === "order_transfer";
+  const targetOwes = num(target?.balance_due_ngn);
+  const crossCustomer =
+    isMove && !!target && !!quote && target.contact_id !== quote.contact_id;
   const amountError =
     amount === ""
       ? null
       : amt <= 0
-        ? "Enter how much was refunded."
+        ? isMove
+          ? "Enter how much to move."
+          : "Enter how much was refunded."
         : amt > refundable + 0.001
-          ? `You can refund up to ${money(refundable)}.`
-          : null;
+          ? `You can ${isMove ? "move" : "refund"} up to ${money(refundable)}.`
+          : isMove && target && amt > targetOwes + 0.001
+            ? `${target.order_number} only owes ${money(targetOwes)}.`
+            : null;
+  const moveReady =
+    !isMove ||
+    (!!target && (!crossCustomer || transferReason.trim().length >= 3));
   const canSubmit =
     !!quote &&
     !quote.blocked_reason &&
@@ -253,6 +276,7 @@ export function RefundDrawer({
     !amountError &&
     !!reason &&
     !!method &&
+    moveReady &&
     !record.isPending;
 
   const quick = useMemo(() => {
@@ -278,9 +302,12 @@ export function RefundDrawer({
         reason_category: reason,
         reason: note.trim() || undefined,
         method,
-        reference: reference.trim() || undefined,
+        reference: isMove ? undefined : reference.trim() || undefined,
         cancel_order: quote.can_cancel_order ? cancelOrder : undefined,
         idempotency_key: idemKey,
+        target_order_id: isMove && target ? target.order_id : undefined,
+        transfer_reason:
+          crossCustomer && transferReason.trim() ? transferReason.trim() : undefined,
       });
       toast.add({
         notification_id: crypto.randomUUID(),
@@ -288,10 +315,14 @@ export function RefundDrawer({
         business: null,
         type: "invoicing",
         priority: "normal",
-        title: "Refund recorded",
-        body: `${money(amt)} back to ${quote.contact_name ?? "the customer"}${
-          cancelOrder && quote.order_number ? ` — ${quote.order_number} cancelled` : ""
-        }. ${refund.credit_note_number}`,
+        title: isMove ? "Payment moved" : "Refund recorded",
+        body: isMove && target
+          ? `${money(amt)} moved from ${quote.order_number ?? quote.invoice_number} to ${target.order_number}${
+              cancelOrder && quote.order_number ? ` — ${quote.order_number} cancelled` : ""
+            }. ${refund.credit_note_number}`
+          : `${money(amt)} back to ${quote.contact_name ?? "the customer"}${
+              cancelOrder && quote.order_number ? ` — ${quote.order_number} cancelled` : ""
+            }. ${refund.credit_note_number}`,
         reference_type: null,
         reference_id: null,
         action_url: null,
@@ -332,10 +363,16 @@ export function RefundDrawer({
             </Button>
             <Button variant="primary" size="sm" onClick={submit} disabled={!canSubmit}>
               {record.isPending
-                ? "Recording…"
-                : amt > 0 && !amountError
-                  ? `Refund ${money(amt)}`
-                  : "Record Refund"}
+                ? isMove
+                  ? "Moving…"
+                  : "Recording…"
+                : isMove
+                  ? target && amt > 0 && !amountError
+                    ? `Move ${money(amt)} to ${target.order_number}`
+                    : "Move payment"
+                  : amt > 0 && !amountError
+                    ? `Refund ${money(amt)}`
+                    : "Record Refund"}
             </Button>
           </>
         )
@@ -424,7 +461,12 @@ export function RefundDrawer({
                 </div>
               ) : (
                 <>
-                  <Field label="How much was refunded?" hint={`up to ${money(refundable)}`}>
+                  <Field
+                    label={isMove ? "How much to move?" : "How much was refunded?"}
+                    hint={`up to ${money(
+                      isMove && target ? Math.min(refundable, targetOwes) : refundable,
+                    )}`}
+                  >
                     <NumberField
                       value={amount}
                       onChange={setAmount}
@@ -479,14 +521,36 @@ export function RefundDrawer({
                       onChange={setMethod}
                     />
                   </div>
-                  <Field label="Transaction ID" hint="optional">
-                    <TextInput
-                      value={reference}
-                      maxLength={200}
-                      onChange={(e) => setReference(e.target.value)}
-                      placeholder="e.g. the bank or Paystack reference"
+                  {isMove ? (
+                    <MoveToOrderPicker
+                      contactId={quote.contact_id}
+                      contactName={quote.contact_name}
+                      sourceOrderId={quote.order_id}
+                      selected={target}
+                      onSelect={(o) => {
+                        setTarget(o);
+                        // Never pre-fill more than the chosen order owes.
+                        if (o && num(amount) > num(o.balance_due_ngn))
+                          setAmount(String(Math.min(refundable, num(o.balance_due_ngn))));
+                      }}
+                      otherCustomer={otherCustomer}
+                      onOtherCustomer={(v) => {
+                        setOtherCustomer(v);
+                        setTransferReason("");
+                      }}
+                      reason={transferReason}
+                      onReason={setTransferReason}
                     />
-                  </Field>
+                  ) : (
+                    <Field label="Transaction ID" hint="optional">
+                      <TextInput
+                        value={reference}
+                        maxLength={200}
+                        onChange={(e) => setReference(e.target.value)}
+                        placeholder="e.g. the bank or Paystack reference"
+                      />
+                    </Field>
+                  )}
 
                   {quote.can_cancel_order && quote.order_number && (
                     <Card className="p-3">
@@ -515,9 +579,9 @@ export function RefundDrawer({
                   )}
 
                   <p className="text-[11.5px] text-text-faint">
-                    Record this once the money has left your account. The
-                    order, the invoice and the books update straight away, and
-                    it's logged under your name.
+                    {isMove
+                      ? "No money leaves your account: it comes off this order and is paid onto the one you picked, in one step. Both orders, their invoices and the books update straight away, and it's logged under your name."
+                      : "Record this once the money has left your account. The order, the invoice and the books update straight away, and it's logged under your name."}
                   </p>
                 </>
               )}

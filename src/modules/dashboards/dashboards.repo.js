@@ -15,6 +15,7 @@ const { t } = require("../../config/brands");
 const {
   REVENUE_STATES_SQL,
   SETTLED_PAYMENT_STATUSES_SQL,
+  notMovedPaymentSql,
 } = require("../sales/order-status");
 
 // ── Sales KPIs ─────────────────────────────────────────────
@@ -66,7 +67,7 @@ async function salesKpis({ brand, from, to }) {
         COALESCE(SUM(amount_ngn),0)::text AS cash_collected_mtd,
         count(*)::int AS payments_mtd
        FROM ${t(brand, "sales_order_payments")}
-      WHERE status IN ${SETTLED_PAYMENT_STATUSES_SQL}
+      WHERE status IN ${SETTLED_PAYMENT_STATUSES_SQL} AND ${notMovedPaymentSql()}
         AND COALESCE(captured_at, recorded_at) BETWEEN ${fromExpr} AND ${toExpr}`,
     params,
   );

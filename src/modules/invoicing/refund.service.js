@@ -58,7 +58,25 @@ const REFUND_METHODS = Object.freeze({
   nomba: { label: "Nomba", account: ACCOUNTS.SETTLEMENT_NOMBA },
   opay: { label: "OPay", account: ACCOUNTS.SETTLEMENT_OPAY },
   stripe: { label: "Stripe", account: ACCOUNTS.SETTLEMENT_STRIPE },
+  // No money leaves the business: it is paid onto another order in the same
+  // step (recordRefund -> sales.addPaymentInTx). The refund's credit side is
+  // Customer Deposits 2400 (the money is now held for the other order), and
+  // that order's payment posts no capture journal of its own.
+  order_transfer: {
+    label: "Move to another order",
+    account: ACCOUNTS.CUSTOMER_DEPOSITS,
+    transfer: true,
+  },
 });
+
+// Orders that can't take money moved onto them.
+const TRANSFER_TARGET_BLOCKED = new Set([
+  "draft",
+  "cancelled",
+  "refunded",
+  "failed",
+  "cancellation_requested",
+]);
 
 const REASON_LABELS = Object.freeze({
   overpayment: "Customer overpaid",
@@ -187,7 +205,13 @@ function planRefund({ amount, capacity, tax_ngn = 0, total_ngn = 0 }) {
 }
 
 /** Balanced journal lines for a refund plan. Pure — exported for unit tests. */
-function buildRefundLines({ plan, paid_from_account, contact_id, reference }) {
+function buildRefundLines({
+  plan,
+  paid_from_account,
+  contact_id,
+  reference,
+  transfer = null,
+}) {
   const lines = [];
   const dr = (account_code, amt, description, withContact = true) => {
     if (amt.gt(0))
@@ -207,12 +231,32 @@ function buildRefundLines({ plan, paid_from_account, contact_id, reference }) {
     .plus(plan.other_income)
     .plus(plan.credit)
     .plus(plan.sale);
-  lines.push({
-    account_code: paid_from_account,
-    credit_ngn: str(total),
-    description: `Refund paid — ${reference}`,
-  });
-  return lines;
+  if (!transfer) {
+    lines.push({
+      account_code: paid_from_account,
+      credit_ngn: str(total),
+      description: `Refund paid — ${reference}`,
+    });
+    return lines;
+  }
+  // Moved to another order: the money is now that order's deposit (2400, on
+  // its customer). For the same customer the deposit part would be DR 2400 /
+  // CR 2400 on one person (no movement at all), so it is netted away; only
+  // the reversed sale / forfeit / credit parts remain to post.
+  let credit = total;
+  let out = lines;
+  if ((transfer.contact_id || null) === (contact_id || null)) {
+    out = lines.filter((l) => l.account_code !== ACCOUNTS.CUSTOMER_DEPOSITS);
+    credit = total.minus(plan.deposits);
+  }
+  if (credit.gt(0))
+    out.push({
+      account_code: ACCOUNTS.CUSTOMER_DEPOSITS,
+      credit_ngn: str(credit),
+      description: `Moved to ${transfer.order_number} — from ${reference}`,
+      contact_id: transfer.contact_id || null,
+    });
+  return out;
 }
 
 /** Spread an amount over payment rows, newest first. Pure — exported for tests. */
@@ -367,10 +411,10 @@ function presentQuote(ctx) {
       ? pendingCancellation.request_number
       : null,
     blocked_reason: blockReason(ctx),
-    methods: Object.entries(REFUND_METHODS).map(([value, m]) => ({
-      value,
-      label: m.label,
-    })),
+    methods: Object.entries(REFUND_METHODS)
+      // Only an order's money can move to another order.
+      .filter(([, m]) => !m.transfer || Boolean(order))
+      .map(([value, m]) => ({ value, label: m.label })),
     default_method: defaultMethod(ctx.payments),
     default_reason: capacity.overpaid.gt(0) ? "overpayment" : null,
   };
@@ -444,6 +488,45 @@ async function recordRefund({ brand, user, request_id, input }) {
       throw new AppError("NOT_REFUNDABLE", blocked, 409, { user_message: blocked });
     const { inv, order, capacity, recognised, pendingCancellation } = ctx;
 
+    // ── Move to another order: the order that receives it ──
+    let target = null;
+    if (method.transfer) {
+      if (!order) {
+        const msg = "Only an order's payment can be moved to another order.";
+        throw new AppError("TRANSFER_NEEDS_ORDER", msg, 422, { user_message: msg });
+      }
+      if (!input.target_order_id) {
+        const msg = "Pick the order the money should go to.";
+        throw new AppError("TRANSFER_TARGET_REQUIRED", msg, 422, { user_message: msg });
+      }
+      if (input.target_order_id === order.order_id) {
+        const msg = "Pick a different order — the money is already on this one.";
+        throw new AppError("TRANSFER_SAME_ORDER", msg, 422, { user_message: msg });
+      }
+      const salesRepo = require("../sales/sales.repo");
+      await repo.lockOrder({ client, brand, order_id: input.target_order_id });
+      target = await salesRepo.findById({ client, brand, id: input.target_order_id });
+      if (!target) throw new NotFoundError("Order");
+      if (TRANSFER_TARGET_BLOCKED.has(target.status)) {
+        const msg = `${target.order_number} is ${target.status.replace(/_/g, " ")} — it can't take a payment.`;
+        throw new AppError("TRANSFER_TARGET_CLOSED", msg, 409, { user_message: msg });
+      }
+      const owed = money(target.balance_due_ngn || 0);
+      if (amount.gt(owed)) {
+        const msg = owed.gt(0)
+          ? `${target.order_number} only owes ₦${str(owed)}. Move that much, or refund the rest.`
+          : `${target.order_number} is already fully paid.`;
+        throw new AppError("TRANSFER_TOO_LARGE", msg, 422, { user_message: msg });
+      }
+      if (target.contact_id !== inv.contact_id) {
+        const why = String(input.transfer_reason || "").trim();
+        if (why.length < 3) {
+          const msg = `${target.order_number} belongs to another customer. Say why their order is being paid with this money.`;
+          throw new AppError("TRANSFER_REASON_REQUIRED", msg, 422, { user_message: msg });
+        }
+      }
+    }
+
     if (amount.gt(capacity.total)) {
       const msg = `You can refund up to ₦${str(capacity.total)} on this invoice.`;
       throw new AppError("REFUND_TOO_LARGE", msg, 422, { user_message: msg });
@@ -509,8 +592,15 @@ async function recordRefund({ brand, user, request_id, input }) {
     }
 
     const reasonCategory = input.reason_category || (cancel ? "order_cancelled" : "other");
-    const reasonText =
+    const baseReason =
       (input.reason && input.reason.trim()) || REASON_LABELS[reasonCategory] || "Refund";
+    const crossCustomer = Boolean(target) && target.contact_id !== inv.contact_id;
+    const reasonText = target
+      ? `${baseReason} — moved to ${target.order_number}` +
+        (crossCustomer
+          ? ` (${target.contact_name || "another customer"}: ${String(input.transfer_reason).trim()})`
+          : "")
+      : baseReason;
     const number = await invoicingRepo.nextNumber({ client, brand, type: "refund" });
     const reference = order ? order.order_number : inv.invoice_number;
     const row = await repo.insertRefund({
@@ -527,7 +617,12 @@ async function recordRefund({ brand, user, request_id, input }) {
         tax_amount_ngn: str(plan.sale_vat),
         total_ngn: str(amount),
         refund_method: input.method,
-        refund_reference: input.reference ? input.reference.trim() : null,
+        // For a move, the reference IS the order it went to.
+        refund_reference: target
+          ? target.order_number
+          : input.reference
+            ? input.reference.trim()
+            : null,
         from_deposits_ngn: str(plan.deposits),
         from_other_income_ngn: str(plan.other_income),
         from_credit_ngn: str(plan.credit),
@@ -553,25 +648,35 @@ async function recordRefund({ brand, user, request_id, input }) {
     });
 
     const accounting = require("../accounting/accounting.service");
-    const journal = await accounting.postEntry({
-      client,
-      brand,
-      user_id: user.user_id,
-      entry: {
-        source_type: "refund",
-        source_table: "credit_notes",
-        source_id: row.credit_note_id,
-        reference: number,
-        description: `Refund ${number} — ${reference}`,
-        idempotency_key: `refund:${row.credit_note_id}`,
-      },
-      lines: buildRefundLines({
-        plan,
-        paid_from_account: method.account,
-        contact_id: inv.contact_id,
-        reference,
-      }),
+    const journalLines = buildRefundLines({
+      plan,
+      paid_from_account: method.account,
+      contact_id: inv.contact_id,
+      reference,
+      transfer: target
+        ? { order_number: target.order_number, contact_id: target.contact_id || null }
+        : null,
     });
+    // A same-customer move of plain deposit money changes nothing on the
+    // books (the deposit stays with the same person), so there is no journal.
+    const journal = journalLines.length
+      ? await accounting.postEntry({
+          client,
+          brand,
+          user_id: user.user_id,
+          entry: {
+            source_type: "refund",
+            source_table: "credit_notes",
+            source_id: row.credit_note_id,
+            reference: number,
+            description: target
+              ? `Refund ${number} — ${reference} moved to ${target.order_number}`
+              : `Refund ${number} — ${reference}`,
+            idempotency_key: `refund:${row.credit_note_id}`,
+          },
+          lines: journalLines,
+        })
+      : null;
     if (journal && journal.entry_id)
       await repo.setJournal({
         client,
@@ -692,6 +797,29 @@ async function recordRefund({ brand, user, request_id, input }) {
       }
     }
 
+    // ── The order that receives the money ──
+    let targetAfter = null;
+    if (target) {
+      const salesService = require("../sales/sales.service");
+      targetAfter = await salesService.addPaymentInTx({
+        client,
+        brand,
+        user,
+        request_id,
+        id: target.order_id,
+        input: {
+          method: "wallet",
+          provider: "order_transfer",
+          // Unique per (provider, reference): one refund -> one payment.
+          provider_reference: number,
+          amount_ngn: str(amount),
+          notes: `Moved from ${reference} (${number})`,
+          client_idempotency_key: `transfer:${row.credit_note_id}`,
+          _internal_order_transfer: true,
+        },
+      });
+    }
+
     await audit({
       business: brand,
       user_id: user.user_id,
@@ -706,6 +834,9 @@ async function recordRefund({ brand, user, request_id, input }) {
         method: input.method,
         reference: input.reference || null,
         cancelled_order: cancel,
+        moved_to_order_id: target ? target.order_id : null,
+        moved_to_order_number: target ? target.order_number : null,
+        transfer_reason: crossCustomer ? String(input.transfer_reason).trim() : null,
         from_deposits_ngn: str(plan.deposits),
         from_other_income_ngn: str(plan.other_income),
         from_credit_ngn: str(plan.credit),
@@ -725,6 +856,7 @@ async function recordRefund({ brand, user, request_id, input }) {
       refund,
       order_id: order ? order.order_id : null,
       order_status: orderAfter ? orderAfter.status : order ? order.status : null,
+      target_order_id: target ? target.order_id : null,
     };
   });
 
@@ -736,6 +868,14 @@ async function recordRefund({ brand, user, request_id, input }) {
       order_id: result.order_id,
       amount_ngn: result.refund.total_ngn,
     });
+    if (result.target_order_id)
+      events.emit("refund.moved_to_order", {
+        brand,
+        credit_note_id: result.refund.credit_note_id,
+        from_order_id: result.order_id,
+        to_order_id: result.target_order_id,
+        amount_ngn: result.refund.total_ngn,
+      });
   }
   return result.refund;
 }

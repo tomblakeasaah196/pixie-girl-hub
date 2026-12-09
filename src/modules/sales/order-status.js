@@ -74,6 +74,14 @@ const REVENUE_STATES_SQL = sqlTuple(REVENUE_STATES);
 const SETTLED_PAYMENT_STATUSES = ["captured", "authorised"];
 const SETTLED_PAYMENT_STATUSES_SQL = sqlTuple(SETTLED_PAYMENT_STATUSES);
 
+// A payment moved onto an order from another order's refund (Payments →
+// Refund → "Move to another order") is the customer's own money changing
+// orders, not new cash: it still counts toward what the order has PAID, but
+// every "cash collected" figure must leave it out. `alias` is "p." etc.
+const MOVED_PAYMENT_PROVIDER = "order_transfer";
+const notMovedPaymentSql = (alias = "") =>
+  `COALESCE(${alias}provider, '') <> '${MOVED_PAYMENT_PROVIDER}'`;
+
 // ── Collections ────────────────────────────────────────────
 // "Which active customers owe us money?" is a MONEY question (balance_due_ngn),
 // and these are the lifecycle states that are not live collection work: a draft
@@ -96,6 +104,8 @@ module.exports = {
   REVENUE_STATES_SQL,
   SETTLED_PAYMENT_STATUSES,
   SETTLED_PAYMENT_STATUSES_SQL,
+  MOVED_PAYMENT_PROVIDER,
+  notMovedPaymentSql,
   COLLECTION_EXCLUDED_STATES,
   COLLECTION_EXCLUDED_STATES_SQL,
   TERMINAL_STATES,

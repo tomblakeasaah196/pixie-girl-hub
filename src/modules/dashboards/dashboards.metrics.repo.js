@@ -21,6 +21,7 @@ const { query } = require("../../config/database");
 const { t } = require("../../config/brands");
 const {
   SETTLED_PAYMENT_STATUSES_SQL,
+  notMovedPaymentSql,
 } = require("../sales/order-status");
 
 // Mirrors the order lifecycle SSOT (order-status.js REVENUE_STATES). This gates
@@ -32,7 +33,7 @@ const REVENUE_STATES = `('paid','assigned','order_ready','dispatched','completed
 // One definition for every cash figure in the product (Sales "Cash Collected
 // MTD", the Dashboard "Cash Collected" tile, the Payment Methods donut, the
 // payments drill-down and the sales report export), so they reconcile.
-const CASH_WHERE = `status IN ${SETTLED_PAYMENT_STATUSES_SQL}`;
+const CASH_WHERE = `status IN ${SETTLED_PAYMENT_STATUSES_SQL} AND ${notMovedPaymentSql()}`;
 const CASH_AT = `COALESCE(captured_at, recorded_at)`;
 const ACTIVE_DELIVERY_STATES = `('queued','booked','picked_up','in_transit','arrived_destination_city','out_for_delivery')`;
 const TZ = `'Africa/Lagos'`;

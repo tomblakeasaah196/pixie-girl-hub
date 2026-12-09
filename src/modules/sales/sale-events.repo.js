@@ -21,6 +21,7 @@ const { t } = require("../../config/brands");
 const {
   COLLECTION_EXCLUDED_STATES_SQL,
   SETTLED_PAYMENT_STATUSES_SQL,
+  notMovedPaymentSql,
 } = require("./order-status");
 
 const LAGOS = "Africa/Lagos";
@@ -80,7 +81,7 @@ async function headline({ client, brand, scope }) {
        SELECT p.order_id, SUM(p.amount_ngn) AS cash
          FROM ${t(brand, "sales_order_payments")} p
          JOIN so ON so.order_id = p.order_id
-        WHERE p.status IN ${SETTLED_PAYMENT_STATUSES_SQL}
+        WHERE p.status IN ${SETTLED_PAYMENT_STATUSES_SQL} AND ${notMovedPaymentSql("p.")}
         GROUP BY p.order_id
      ),
      qty AS (
@@ -116,7 +117,7 @@ async function daily({ client, brand, scope }) {
        SELECT p.order_id, SUM(p.amount_ngn) AS cash
          FROM ${t(brand, "sales_order_payments")} p
          JOIN so ON so.order_id = p.order_id
-        WHERE p.status IN ${SETTLED_PAYMENT_STATUSES_SQL}
+        WHERE p.status IN ${SETTLED_PAYMENT_STATUSES_SQL} AND ${notMovedPaymentSql("p.")}
         GROUP BY p.order_id
      )
      SELECT so.day::text AS day,

@@ -471,7 +471,9 @@ async function listServiceJobs({
        LEFT JOIN ${t(brand, "styled_products")} sty
          ON sty.styled_id = sj.styled_id
       ${w}
-      ORDER BY sj.created_at DESC LIMIT $${i++} OFFSET $${i}`,
+      -- job_number breaks the tie: an order's jobs are created in one
+      -- instant, and without it "the first job" changed from load to load.
+      ORDER BY sj.created_at DESC, sj.job_number DESC LIMIT $${i++} OFFSET $${i}`,
     [...params, page_size, offset],
   );
   return { data: rows, page, page_size, total: c[0].total };

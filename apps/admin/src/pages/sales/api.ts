@@ -359,6 +359,9 @@ export interface OrderServiceJob {
   agreed_cost_ngn: string | null;
   service_type_id: string | null;
   hair_description: string | null;
+  /** The styled product the job makes, when it is one (null for a service). */
+  styled_product_name?: string | null;
+  styled_product_image_url?: string | null;
   created_at: string;
 }
 

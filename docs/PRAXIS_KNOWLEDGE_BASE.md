@@ -736,6 +736,15 @@ the layout:**
 **Common tasks.**
 - *Create a styling job?* Ops → Stylist Studio → **New Service Job**
   (`/service-jobs?tab=board`).
+- *Open an order's job in Studio?* Sales → Orders → open the order → **Studio**
+  (top of the page) or **Open Job** on the Stylist Studio card. An order with
+  **one** job opens it straight away. An order with **two or more** (one per
+  styled hair or service line) asks **which job** first: tap one to open it, or
+  **Open all on the board** to see only that order's jobs on the board
+  (`/service-jobs?tab=board&order=<order id>`), with a **"Showing FLH-SO-… only"**
+  chip and the order number in the search box. Tap **Clear** on the chip, or
+  empty the search box, to get the full board back. **Back to order** returns
+  to the order.
 - *Assign a stylist and set the deadline?* Open the job → **Assignment** panel →
   pick a stylist. The **Due date** field there sets the job's deadline; it
   **defaults to 48 hours** from now (editable). That deadline becomes the job's

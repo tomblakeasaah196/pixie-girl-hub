@@ -83,6 +83,7 @@ import {
 import { generateReceipt } from "./api";
 import type { OrderServiceJob, RestoreShortLine } from "./api";
 import { ChangeOrderModal } from "./ChangeOrderModal";
+import { StudioJobPicker } from "./StudioJobPicker";
 import { OrderRefundsCard } from "./OrderRefundsCard";
 import {
   DuplicatePaymentWarning,
@@ -302,6 +303,8 @@ export function OrderDetailPage() {
   // Studio progress across ALL the order's hairs. A three-product order opens
   // three jobs and stays unready until the last one lands.
   const studioProgress = studio?.progress ?? null;
+  const studioJobs = studio?.jobs ?? [];
+  const [studioPickerOpen, setStudioPickerOpen] = useState(false);
   const { data: delivery } = useOrderDelivery(orderId);
   const { data: references = [] } = useJobReferences(job?.job_id ?? null);
   const { data: contactHistory } = useContactRecentOrders(
@@ -639,6 +642,17 @@ export function OrderDetailPage() {
     (order?.order_number
       ? `&fromOrderNo=${encodeURIComponent(order.order_number)}`
       : "");
+  // One job → straight into it. Several (one per styled hair / service line)
+  // → ask which, since "the first" is just whichever the server listed first.
+  const openStudio = () => {
+    if (studioJobs.length > 1) setStudioPickerOpen(true);
+    else
+      navigate(
+        job
+          ? `/service-jobs?tab=board&job=${job.job_id}${studioFrom}`
+          : `/service-jobs?tab=board${studioFrom}`,
+      );
+  };
   const jobMeta = job ? JOB_STATUS[job.status] : null;
   const jobDone = job ? JOB_TERMINAL.has(job.status) : false;
   const deliveryMeta = delivery ? DELIVERY_STATUS[delivery.status] : null;
@@ -933,13 +947,7 @@ export function OrderDetailPage() {
                 variant="ghost"
                 size="sm"
                 icon={<Scissors className="w-3.5 h-3.5" />}
-                onClick={() =>
-                  navigate(
-                    job
-                      ? `/service-jobs?tab=board&job=${job.job_id}${studioFrom}`
-                      : `/service-jobs?tab=board${studioFrom}`,
-                  )
-                }
+                onClick={openStudio}
               >
                 Studio
               </Button>
@@ -1952,13 +1960,11 @@ export function OrderDetailPage() {
                           variant="secondary"
                           size="sm"
                           icon={<ExternalLink className="w-3.5 h-3.5" />}
-                          onClick={() =>
-                            navigate(
-                              `/service-jobs?tab=board&job=${job.job_id}${studioFrom}`,
-                            )
-                          }
+                          onClick={openStudio}
                         >
-                          Open Job {job.job_number}
+                          {studioJobs.length > 1
+                            ? `Open Jobs (${studioJobs.length})`
+                            : `Open Job ${job.job_number}`}
                         </Button>
                       )}
                     </div>
@@ -2561,6 +2567,26 @@ export function OrderDetailPage() {
             />
           );
         })()}
+
+      {order && studioPickerOpen && (
+        <StudioJobPicker
+          open={studioPickerOpen}
+          orderNumber={order.order_number}
+          jobs={studioJobs}
+          statusMeta={JOB_STATUS}
+          onClose={() => setStudioPickerOpen(false)}
+          onPick={(jobId) =>
+            navigate(`/service-jobs?tab=board&job=${jobId}${studioFrom}`)
+          }
+          onOpenAll={() =>
+            navigate(
+              `/service-jobs?tab=board&order=${order.order_id}` +
+                `&orderNo=${encodeURIComponent(order.order_number)}` +
+                studioFrom,
+            )
+          }
+        />
+      )}
 
       {order && payLinkOpen && (
         <PayLinkModal

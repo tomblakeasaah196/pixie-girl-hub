@@ -197,6 +197,9 @@ const schema = z.object({
   // Graph pin so upgrading calling never touches the battle-tested message
   // send paths.
   META_GRAPH_VERSION_CALLING: z.string().default("v23.0"),
+  // Meta Conversions API (server-side Purchase for the website pixel — Storefront
+  // Studio → Tracking & Ads). Its own pin so it never rides the older global one.
+  META_CAPI_GRAPH_VERSION: z.string().default("v25.0"),
   // STUN servers handed to the answering browser's RTCPeerConnection
   // (comma-separated). Meta's SDP supplies its own media candidates; STUN
   // lets the browser discover its public candidate behind NAT.

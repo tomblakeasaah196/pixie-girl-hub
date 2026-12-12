@@ -6,6 +6,7 @@ import {
   type CurrencyInfo,
 } from "./money";
 import type { ContentBlock } from "./content-blocks";
+import { fbTrack, trackAddToCart, type AdUtm, type CheckoutSignals } from "./tracking";
 
 /*
  * Storefront data layer - typed Hub calls + types. Replaces every Supabase
@@ -486,14 +487,18 @@ export const getContentList = (type: string, ctx?: ApiContext) =>
   >(`${SF}/content/${type}`, ctx);
 
 // Newsletter signup → becomes a CRM contact (source='website') on the Hub.
-export const subscribeNewsletter = (
+export const subscribeNewsletter = async (
   email: string,
   extra?: { phone?: string; first_name?: string; notify_via?: "email" | "whatsapp" | "both" },
-) =>
-  api.post<{ contact_id: string; created: boolean }>(`/api/public/newsletter`, {
-    email,
-    ...extra,
-  });
+) => {
+  const res = await api.post<{ contact_id: string; created: boolean }>(
+    `/api/public/newsletter`,
+    { email, ...extra },
+  );
+  // Meta Pixel Lead (no personal data is sent to the pixel — only the event).
+  fbTrack("Lead", { content_name: "newsletter" });
+  return res;
+};
 
 export const getInstallHub = (token: string, ctx?: ApiContext) =>
   api.get<{
@@ -507,7 +512,7 @@ export const getInstallHub = (token: string, ctx?: ApiContext) =>
 // --- Cart ---
 export const getCart = () => api.get<Cart>(`${SF}/cart`);
 export const ensureCart = () => api.post<Cart>(`${SF}/cart`);
-export const addCartItem = (body: {
+export const addCartItem = async (body: {
   styled_variant_id?: string;
   bundle_id?: string;
   product_id?: string;
@@ -518,7 +523,14 @@ export const addCartItem = (body: {
   unstyled?: boolean;
   quantity?: number;
   display_currency?: Currency;
-}) => api.post<CartItem>(`${SF}/cart/items`, body);
+}): Promise<CartItem> => {
+  const item = await api.post<CartItem>(`${SF}/cart/items`, body);
+  // Meta Pixel AddToCart — single choke point for product, bundle and care
+  // adds. A no-op unless the brand switched the website pixel on and the
+  // visitor consented (lib/tracking). Only ever reports a SUCCESSFUL add.
+  trackAddToCart(body, item);
+  return item;
+};
 export const updateCartItem = (id: string, quantity: number) =>
   api.patch<CartItem>(`${SF}/cart/items/${id}`, { quantity });
 export const removeCartItem = (id: string) =>
@@ -554,6 +566,11 @@ export interface CheckoutInput {
   specific_instructions?: string;
   redeem_points?: number;
   client_idempotency_key: string;
+  /** Last-touch campaign tags from the ad click (lib/tracking → readAdUtm). */
+  utm?: AdUtm;
+  /** Ad signals for the server-side Meta Purchase. Present only when the
+   *  visitor consented AND the brand turned server-side tracking on. */
+  tracking?: CheckoutSignals;
 }
 /** Pre-order notice threaded off the created order (000086). Present only when
  *  a line went in as made-to-order. */

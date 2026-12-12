@@ -1,5 +1,5 @@
 import { createFileRoute, useNavigate } from "@tanstack/react-router";
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { toast } from "sonner";
 import { Sparkles, ExternalLink } from "lucide-react";
 import {
@@ -13,6 +13,7 @@ import {
 import { ssrProduct } from "@/lib/server";
 import { useCurrency, notifyCartChanged } from "@/lib/useStore";
 import { usePageSlots, withSlots } from "@/lib/site-config";
+import { fbTrack } from "@/lib/tracking";
 import { Section, ErrorState } from "@/components/parts";
 import { PreorderNotice } from "@/components/availability";
 import { YouTubeFacade, youtubeId } from "@/components/site/VideoEmbed";
@@ -175,6 +176,24 @@ function ProductPage() {
       ) ?? null
     );
   }, [product, colourId, sizeCode, laceCode, laces.length]);
+
+  // Meta Pixel ViewContent — once per product viewed (no-op unless the website
+  // pixel is on + consented).
+  const viewedId = product?.styled_id;
+  const viewedName = product?.name;
+  const viewedPrice = Number(product?.retail_price_ngn);
+  useEffect(() => {
+    if (!viewedId) return;
+    fbTrack("ViewContent", {
+      content_type: "product",
+      content_ids: [viewedId],
+      content_name: viewedName,
+      ...(Number.isFinite(viewedPrice) && viewedPrice > 0
+        ? { value: viewedPrice, currency: "NGN" }
+        : {}),
+    });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [viewedId]);
 
   if (!product) {
     return (

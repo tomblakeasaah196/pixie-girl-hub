@@ -5,6 +5,7 @@ import { usePageSlots, withSlots } from "@/lib/site-config";
 import { Section } from "@/components/parts";
 import type { PreorderNoticeData } from "@/lib/storefront";
 import { CareDeliveryNotice } from "@/components/care";
+import { startPurchaseTracking } from "@/lib/tracking";
 
 export const Route = createFileRoute("/checkout/thank-you")({
   validateSearch: (s: Record<string, unknown>) => ({
@@ -39,6 +40,9 @@ function ThankYou() {
       /* storage unavailable */
     }
   }, []);
+  // Meta Pixel Purchase — reported only after the gateway confirms payment, once
+  // per order, with the same event id the server-side (CAPI) Purchase uses.
+  useEffect(() => startPurchaseTracking(token), [token]);
   const s = withSlots(
     {
       heading: "Thank you",

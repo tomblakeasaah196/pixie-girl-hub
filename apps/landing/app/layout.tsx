@@ -9,7 +9,7 @@ import {
 } from "next/font/google";
 import { headers } from "next/headers";
 import { getBrand } from "@/lib/brand";
-import { fetchPublishedLanding } from "@/lib/api";
+import { fetchPublishedLanding, fetchTrackingConfig } from "@/lib/api";
 import { withDefaults, type LandingConfig } from "@landing-kit";
 import { PwaCleanup } from "@/components/PwaCleanup";
 import { MetaPixel } from "@/components/MetaPixel";
@@ -89,24 +89,41 @@ export default async function RootLayout({
 }) {
   const brand = getBrand();
 
-  // Resolve the brand's Meta Pixel id from its published landing config, with
-  // the brand defaults filled in (so Faitlyn's seeded pixel fires even before
-  // a config is published). Falls back to a build-time env var for local dev.
-  // Sanitised to digits so it is safe to inline into the pixel init. A failed
-  // fetch must never break the page — degrade to "no pixel".
-  const rawLanding = await fetchPublishedLanding(brand).catch(() => null);
+  // Meta Pixel: ONE brand-wide id, managed in Hub → Storefront Studio →
+  // "Tracking & Ads" and shared with the Storefront Website. When that id is
+  // configured it is authoritative — including its per-surface on/off switch
+  // and cookie-consent mode. Until then we fall back to the Landing Studio
+  // pixel id (with the brand defaults filled in, so Faitlyn's seeded pixel still
+  // fires before anything is published), then a build-time env var for local
+  // dev. Digits-only so it is safe to inline into the pixel init. A failed
+  // fetch must never break the page — degrade to the fallback / "no pixel".
+  const [rawLanding, tracking] = await Promise.all([
+    fetchPublishedLanding(brand).catch(() => null),
+    fetchTrackingConfig(brand),
+  ]);
   const landing = withDefaults(
     brand,
     rawLanding as Partial<LandingConfig> | null,
   );
+  const shared = tracking?.configured ? tracking : null;
   const pixelId = (
-    landing.seo.metaPixelId ||
-    process.env.NEXT_PUBLIC_FB_PIXEL_ID ||
-    ""
+    shared
+      ? shared.enabled
+        ? shared.pixel_id || ""
+        : ""
+      : landing.seo.metaPixelId || process.env.NEXT_PUBLIC_FB_PIXEL_ID || ""
   ).replace(/[^0-9]/g, "");
 
+  // Who must opt in before the pixel loads: "eu_uk" (default — EU/EEA/UK
+  // visitors, by edge country), "all" (everyone) or "off" (nobody).
   const country = (headers().get("x-visitor-country") || "").toUpperCase();
-  const isEu = EU_EEA_UK.has(country);
+  const consentMode = shared?.consent_mode || "eu_uk";
+  const consentRequired =
+    consentMode === "all"
+      ? true
+      : consentMode === "off"
+        ? false
+        : EU_EEA_UK.has(country);
 
   return (
     <html
@@ -115,8 +132,8 @@ export default async function RootLayout({
       className={`${playfair.variable} ${montserrat.variable} ${jetbrains.variable} ${italiana.variable} ${fraunces.variable} ${interTight.variable}`}
     >
       <body>
-        {pixelId ? <MetaPixel pixelId={pixelId} isEu={isEu} /> : null}
-        {pixelId ? <CookieConsentBanner isEu={isEu} /> : null}
+        {pixelId ? <MetaPixel pixelId={pixelId} consentRequired={consentRequired} /> : null}
+        {pixelId ? <CookieConsentBanner consentRequired={consentRequired} /> : null}
         <PwaCleanup />
         {/* One-time apology + free-gift modal. Self-gating: only shows for buyers
             whose broken cart was cleared by the checkout-glitch migration. */}

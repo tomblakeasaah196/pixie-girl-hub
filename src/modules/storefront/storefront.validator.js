@@ -5,6 +5,7 @@
 "use strict";
 
 const { z } = require("zod");
+const { checkoutTracking: trackingSchema } = require("../brand_tracking/tracking.validator");
 
 const orderFormSchema = z
   .object({
@@ -255,6 +256,11 @@ const checkoutSchema = z
       .strict()
       .optional(),
     client_idempotency_key: z.string().max(80).optional(),
+    // Ad signals (Meta fbp / fbc + landing URL). Sent by the storefront ONLY
+    // when the visitor may be tracked (consent) — see brand_tracking.
+    // A malformed tracking block must NEVER fail a checkout (it's analytics, the
+    // order is revenue): anything that doesn't validate is simply dropped.
+    tracking: trackingSchema.optional().catch(undefined),
     // Specific Instructions (Q1=A order-level, Q3=A checkbox)
     specific_instructions: z.string().max(2000).optional(),
     // The gateway return URL base — sent by the storefront so the buyer

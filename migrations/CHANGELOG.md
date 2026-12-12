@@ -11,6 +11,26 @@ patches; only the in-order `.sql` files.
 
 ---
 
+## 2026-12-12 — Brand tracking & ads: one shared Meta Pixel + server-side Purchase
+
+**Source:** Owner — run ads to the new website (faitlynhair.com) with the same
+Meta Pixel as the sales landing, managed from one place in Storefront Studio
+(Tracking & Ads), with cookie consent and server-side Conversions API.
+
+**Files:** `000403_shared_brand_tracking.sql` (new, shared, re-runnable).
+
+**What:** `shared.brand_tracking` (one row per brand: Pixel ID, per-surface
+website/landing switches, consent mode `eu_uk|all|off`, CAPI on/off, encrypted
+CAPI token + first-4, test-event code, last test result) and
+`shared.order_ad_attribution` (one row per storefront order that carried ad
+signals — fbp/fbc/IP/UA/landing URL — plus the server-side Purchase outcome
+`sent|failed|skipped`). Seed: each brand starts from its published Landing
+Studio `seo.metaPixelId` (Faitlyn falls back to its seeded default), sales
+landing switch ON where a pixel exists (behaviour preserved), website switch OFF.
+Idempotent; never overwrites a later edit.
+
+---
+
 ## 2026-12-01 — Temporary discount: services keep their price (Services block)
 
 **Source:** Owner — "the services are being considered when it is not supposed

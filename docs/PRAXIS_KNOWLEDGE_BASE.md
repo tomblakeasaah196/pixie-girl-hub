@@ -2273,6 +2273,37 @@ fonts, colours, favicons, and vocabulary (button text, page copy).
   photo that's already 1200×630 is used edge-to-edge. Save draft, then Publish.
 - *Preview the storefront on a phone / tablet / desktop frame?* Storefront
   Studio → **Preview** (device-size toggle).
+- *Set up or change the Meta (Facebook) Pixel for ads — for the website AND the
+  sales page?* Storefront Studio → the **Tracking & Ads** button at the top
+  right (next to the tabs; its dot is green when tracking is on). Paste the
+  numeric **Pixel ID** once — the website (faitlynhair.com / pixiegirlglobal.com)
+  and the sales landing (`sales.<brand>`) both read it, so changing it there
+  changes it everywhere with no deploy. Use the **Website** and **Sales
+  landing** switches to turn each on or off (the website starts **off** until you
+  switch it on). Saving needs publish-level access to Storefront Studio and is
+  recorded in the audit log.
+- *Do I need to ask visitors for cookie consent?* In **Tracking & Ads → Cookie
+  consent** choose **Ask visitors in the EU, UK and Switzerland** (default — they
+  see a banner, and the pixel only loads after they accept), **Ask every
+  visitor**, or **Never ask (always track)**. Visitors who decline are not
+  tracked, and nothing is sent about them server-side either.
+- *Send ad traffic to the new website?* **Tracking & Ads → Ad link builder**:
+  choose **Send people to** (the website or the sales page), the page (Home,
+  Shop, Bundles… or any path), the source / medium and a **Campaign name**, then
+  **Copy link** — it adds the `utm_source`, `utm_medium` and `utm_campaign` tags
+  so orders show which ad they came from.
+  **Copy brief for the ad team** gives them the link, the Pixel ID and a
+  checklist. The ad team needs **Business Manager access to the pixel** (the ID
+  alone gives no access) and the website domain verified in Business Manager.
+- *Count purchases even when the customer's browser blocks the pixel?* **Tracking
+  & Ads → Server-side tracking (Conversions API)**: switch it on and paste the
+  **Conversions API token** from Events Manager → your pixel → Settings →
+  Conversions API → Generate access token (it is stored encrypted and never shown
+  again — only its first 4 characters). Paste the **Test Event code**, press
+  **Send test event**, and check Events Manager → Test Events. Then place a test
+  order and confirm the Purchase appears **once** (the browser and server copies
+  share one ID so Meta de-duplicates them). Instalment orders are reported by
+  the browser at the deposit amount; the server reports full-payment orders.
 - *Reword storefront buttons/labels?* Storefront Studio → **Content** / vocabulary.
 - *Choose which products appear in the home page carousel under the hero
   ("The house edit" / Signature collection)?* Storefront Studio → **Pages** →

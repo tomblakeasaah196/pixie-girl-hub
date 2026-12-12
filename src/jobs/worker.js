@@ -487,6 +487,7 @@ async function startWorkers() {
   require("../modules/sales/preorder-allocation.subscribers"); // stock.received → draw/reserve waiting pre-orders (+ ops/sales notify)
   require("../modules/service_jobs/service-jobs.subscribers"); // order.deposit_met + order.paid → service job
   require("../modules/stylist_programme/stylist.subscribers"); // order.paid → stylist referral accrual
+  require("../modules/brand_tracking/tracking.subscribers"); // order.paid → server-side Meta Purchase (CAPI)
   require("../modules/business_setup/webhooks.service"); // webhook.received → dispatch
   // webhook.received → smartcomm inbox ingest (meta_whatsapp / meta_instagram /
   // cloudflare_email). Without this require, a standalone worker completes the

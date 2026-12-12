@@ -26,6 +26,8 @@ import { SiteConfigProvider, type StudioPage } from "@/lib/site-config";
 import { resolveToolbar } from "@/lib/toolbar";
 import { useCurrencyFeed } from "@/lib/useCurrencyFeed";
 import { useReferralCapture } from "@/lib/useStore";
+import type { TrackingConfig } from "@/lib/tracking";
+import { TrackingBoot } from "@/components/site/TrackingBoot";
 
 /*
  * SSR shell for the Storefront Website (dark-first maison).
@@ -50,6 +52,8 @@ interface SiteConfig {
     pageDescription: string;
     pageImage: string;
   };
+  tracking?: TrackingConfig | null;
+  visitorCountry?: string;
 }
 
 export const Route = createRootRouteWithContext<{ queryClient: QueryClient }>()({
@@ -239,7 +243,7 @@ function CurrencyFeedBoot() {
 
 function RootComponent() {
   const { queryClient } = Route.useRouteContext();
-  const { preview, theme, pages, popups, navigation, brand } =
+  const { preview, theme, pages, popups, navigation, brand, tracking, visitorCountry } =
     Route.useLoaderData();
   const branding = brandingFrom(theme?.tokens, brand);
   // Immersive routes own the full viewport (Claude/Gemini-style app frame):
@@ -267,6 +271,10 @@ function RootComponent() {
         {/* Hydrate the currency runtime (rates/symbols) + apply the geo default
             once, globally — even on immersive routes that hide the header. */}
         <CurrencyFeedBoot />
+        {/* Meta Pixel + cookie consent + UTM capture. Id/switches come from the
+            Hub (Studio → Tracking & Ads); a no-op when the website pixel is off.
+            Skipped in the Studio preview so editing never pollutes ad data. */}
+        {preview ? null : <TrackingBoot tracking={tracking} country={visitorCountry} />}
         {preview ? (
           <div className="bg-primary py-1.5 text-center text-[0.62rem] tracking-[0.4em] uppercase text-primary-foreground">
             Preview — showing draft changes (not published)

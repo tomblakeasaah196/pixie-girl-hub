@@ -57,6 +57,9 @@ router.post("/", validator.validateStorefrontCheckout, async (req, res, next) =>
       // rather than trusting whatever email/phone the body sent.
       sessionCustomerId,
       input: { ...req.body, return_url_base: req.body.return_url_base || returnUrlBase },
+      // Server-observed facts about the visit (not client-supplied), used only
+      // for the opt-in server-side ad conversion (brand_tracking).
+      request_meta: { ip: req.ip, user_agent: req.headers["user-agent"] },
     });
     res.status(201).json({ data: result });
   } catch (e) {

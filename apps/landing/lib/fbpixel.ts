@@ -28,7 +28,9 @@ export function fbTrack(
 ): void {
   if (typeof window === "undefined") return;
   try {
-    window.fbq?.("track", event, params);
+    // `surface` lets one shared brand pixel tell sales-landing traffic apart from
+    // the Storefront Website (which sends surface: "website").
+    window.fbq?.("track", event, { surface: "landing", ...params });
   } catch {
     // Never let analytics throw into the UI.
   }

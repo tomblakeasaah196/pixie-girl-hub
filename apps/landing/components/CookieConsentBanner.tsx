@@ -6,7 +6,11 @@ import { motion, AnimatePresence } from "framer-motion";
 import { Shield } from "lucide-react";
 import { useConsentStore } from "@/lib/consent-store";
 
-export function CookieConsentBanner({ isEu }: { isEu: boolean }) {
+export function CookieConsentBanner({
+  consentRequired,
+}: {
+  consentRequired: boolean;
+}) {
   const status = useConsentStore((s) => s.status);
   const accept = useConsentStore((s) => s.accept);
   const reject = useConsentStore((s) => s.reject);
@@ -14,7 +18,7 @@ export function CookieConsentBanner({ isEu }: { isEu: boolean }) {
 
   useEffect(() => setMounted(true), []);
 
-  const visible = mounted && isEu && status === "undecided";
+  const visible = mounted && consentRequired && status === "undecided";
 
   return (
     <AnimatePresence>

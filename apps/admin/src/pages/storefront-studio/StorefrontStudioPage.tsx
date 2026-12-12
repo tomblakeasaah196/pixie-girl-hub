@@ -69,6 +69,7 @@ import { formatDateTime } from "@/lib/format";
 import { ContentTab, type ContentJump } from "./ContentTab";
 import { VideoField } from "./VideoField";
 import { FeaturedProductsField } from "./FeaturedProductsField";
+import { TrackingButton, TrackingModal } from "./TrackingModal";
 import {
   STOREFRONT_PAGE_CATALOG,
   CATALOG_BY_KEY,
@@ -219,6 +220,9 @@ export function StorefrontStudioPage() {
   // place — the Branding tab — so the Pages editor deep-links there instead of
   // duplicating the SEO fields. This flag makes Branding scroll to the Share
   // sections when the operator follows that link.
+  // "Tracking & Ads" is a site-wide setting, not a page of the site, so it
+  // lives behind a header button + modal rather than as a tenth tab.
+  const [trackingOpen, setTrackingOpen] = useState(false);
   const [focusBrandingShare, setFocusBrandingShare] = useState(false);
   const clearBrandingShareFocus = useCallback(
     () => setFocusBrandingShare(false),
@@ -234,12 +238,18 @@ export function StorefrontStudioPage() {
       {/* Full-width, roomy segmented tab strip — the brand context is already
           obvious from the app shell, so no chip competes for space here. On
           phones it scrolls horizontally like a native top segmented control. */}
-      <Tabs
-        tabs={TABS}
-        active={tab}
-        onChange={(k) => setTab(k as Tab)}
-        size="lg"
-      />
+      <div className="flex items-center gap-2">
+        <div className="min-w-0 flex-1">
+          <Tabs
+            tabs={TABS}
+            active={tab}
+            onChange={(k) => setTab(k as Tab)}
+            size="lg"
+          />
+        </div>
+        <TrackingButton onOpen={() => setTrackingOpen(true)} />
+      </div>
+      <TrackingModal open={trackingOpen} onClose={() => setTrackingOpen(false)} />
 
       <div>
         {tab === "theme" ? <ThemeTab /> : null}

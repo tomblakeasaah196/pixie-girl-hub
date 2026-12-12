@@ -145,6 +145,8 @@ const messagingAccountsRouter = require("../modules/messaging_accounts/messaging
 const apifySettingsRouter = require("../modules/apify_settings/apify-settings.routes");
 // Geoapify Settings — encrypted key for HR clock-in reverse geocoding + maps
 const geoapifySettingsRouter = require("../modules/geoapify_settings/geoapify-settings.routes");
+const brandTrackingRouter = require("../modules/brand_tracking/tracking.routes");
+const publicBrandTrackingRouter = require("../modules/brand_tracking/tracking.public.routes");
 // Social platform registry — extensible list of scrapeable networks
 const socialPlatformsRouter = require("../modules/social_platforms/social-platforms.routes");
 
@@ -308,6 +310,12 @@ function mountRoutes(app) {
   publicRouter.use("/sale", hostBrandResolverMiddleware, publicCampaignRouter);
   // Brand-level "no active sale" landing config (Landing Studio output).
   publicRouter.use("/landing", hostBrandResolverMiddleware, publicLandingRouter);
+  // Pixel boot config (Meta Pixel id per surface) — Storefront Studio → Tracking & Ads.
+  publicRouter.use(
+    "/tracking-config",
+    hostBrandResolverMiddleware,
+    publicBrandTrackingRouter,
+  );
   publicRouter.use("/sign", publicWriteLimiter, publicSignRouter);
   publicRouter.use("/newsletter", publicWriteLimiter, publicNewsletterRouter);
   publicRouter.use(
@@ -427,6 +435,7 @@ function mountRoutes(app) {
     ["/messaging-accounts", messagingAccountsRouter],
     ["/apify-settings", apifySettingsRouter],
     ["/geoapify-settings", geoapifySettingsRouter],
+    ["/brand-tracking", brandTrackingRouter],
     ["/social-platforms", socialPlatformsRouter],
     ["/whatsapp-templates", whatsappTemplatesRouter],
     ["/calls", callsRouter],

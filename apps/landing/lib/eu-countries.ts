@@ -7,4 +7,6 @@ export const EU_EEA_UK = new Set([
   "IS", "LI", "NO",
   // UK (UK GDPR)
   "GB",
+  // Switzerland (revised FADP — same opt-in expectation for ad pixels)
+  "CH",
 ]);

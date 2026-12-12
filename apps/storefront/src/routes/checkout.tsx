@@ -32,6 +32,12 @@ import { bootstrapAuth, getMe } from "@/lib/auth";
 import { useCurrency, useReferralCode } from "@/lib/useStore";
 import { usePageSlots, withSlots } from "@/lib/site-config";
 import {
+  PURCHASE_STASH_KEY,
+  checkoutTrackingSignals,
+  fbTrack,
+  readAdUtm,
+} from "@/lib/tracking";
+import {
   fetchDeliveryQuote,
   fetchGeoOptions,
   fetchPickupAddress,
@@ -185,6 +191,20 @@ function CheckoutPage() {
   const discountedGoods = quoteQ.data
     ? n(quoteQ.data.total_ngn)
     : subtotalNgn - discountNgn;
+
+  // Meta Pixel InitiateCheckout — once per visit to this page, as soon as the
+  // priced basket is known (no-op unless the website pixel is on + consented).
+  const initiatedRef = useRef(false);
+  useEffect(() => {
+    if (initiatedRef.current || items.length === 0 || !quoteQ.data) return;
+    initiatedRef.current = true;
+    fbTrack("InitiateCheckout", {
+      content_type: "product",
+      num_items: wigQty || items.length,
+      value: subtotalNgn,
+      currency: "NGN",
+    });
+  }, [items.length, quoteQ.data, wigQty, subtotalNgn]);
 
   // ── Contact ──
   const [first, setFirst] = useState("");
@@ -544,8 +564,26 @@ function CheckoutPage() {
         // referral_code_used on the order.
         customer_referral_code: referralCode.trim() || undefined,
         client_idempotency_key: idemKey,
+        // Campaign tags from the ad click (first-party) + the ad signals the
+        // server needs to report this sale to Meta. Both are undefined when
+        // there's nothing to send or the visitor hasn't consented.
+        utm: readAdUtm(),
+        tracking: checkoutTrackingSignals(),
       };
       const res = await checkout(input);
+      // The thank-you page reports the Purchase once the gateway confirms
+      // payment; hand it what it needs (the redirect below leaves this page).
+      try {
+        sessionStorage.setItem(
+          PURCHASE_STASH_KEY,
+          JSON.stringify({
+            token: res.public_tracking_token,
+            order_number: res.order_number,
+          }),
+        );
+      } catch {
+        /* storage unavailable — the thank-you token param is the fallback */
+      }
       // Referral code is single-use per order (createOrder consumes it in the
       // same transaction); clear the captured value so it never re-applies.
       clearReferral();

@@ -107,6 +107,48 @@ export async function fetchPublishedLanding(brandKey?: string) {
   return json?.data ?? null;
 }
 
+export interface TrackingConfig {
+  surface: "website" | "landing";
+  enabled: boolean;
+  /** A shared Pixel ID exists (Storefront Studio → Tracking & Ads). */
+  configured: boolean;
+  pixel_id: string | null;
+  consent_mode: "eu_uk" | "all" | "off";
+}
+
+/**
+ * The brand-wide Meta Pixel settings shared with the Storefront Website
+ * (managed in Hub → Storefront Studio → Tracking & Ads). Fails soft to null so
+ * an ad-settings hiccup never takes the sales page down — the caller then falls
+ * back to the Landing Studio pixel id.
+ */
+export async function fetchTrackingConfig(
+  brandKey?: string,
+): Promise<TrackingConfig | null> {
+  try {
+    const host = headers().get("host") || "";
+    const hostName = host.split(":")[0];
+    const res = await fetch(
+      `${apiBase()}/api/public/tracking-config?surface=landing`,
+      {
+        method: "GET",
+        headers: {
+          Accept: "application/json",
+          Host: hostName,
+          "X-Forwarded-Host": hostName,
+          ...(brandKey ? { "X-Brand-Context": brandKey } : {}),
+        },
+        next: { revalidate: 30 },
+      },
+    );
+    if (!res.ok) return null;
+    const json = (await res.json()) as { data?: TrackingConfig };
+    return json?.data ?? null;
+  } catch {
+    return null;
+  }
+}
+
 export function apiBaseUrl(): string {
   return apiBase();
 }

@@ -3,6 +3,7 @@ import { getRequest } from "@tanstack/react-start/server";
 import { api } from "./api";
 import { brandFromHost, type BrandKey } from "./brand";
 import { featuredProductIds } from "./home-content";
+import type { TrackingConfig } from "./tracking";
 import {
   getProducts,
   getProduct,
@@ -29,6 +30,8 @@ function reqBrandCookie(): {
   origin?: string;
   /** Current request path, to match a Studio page's per-page SEO overrides. */
   path?: string;
+  /** Visitor country from the Cloudflare edge (cf-ipcountry), upper-case, if any. */
+  country?: string;
 } {
   try {
     const req = getRequest();
@@ -51,6 +54,7 @@ function reqBrandCookie(): {
       preview,
       origin: host ? `${proto}://${host}` : undefined,
       path,
+      country: (req?.headers?.get("cf-ipcountry") || "").toUpperCase() || undefined,
     };
   } catch {
     return { brand: brandFromHost(null) };
@@ -104,24 +108,41 @@ interface SiteConfig {
   popups?: unknown[];
   preview?: boolean;
   seo?: SiteSeo;
+  /** Brand-wide ad tracking (Hub → Storefront Studio → Tracking & Ads). */
+  tracking?: TrackingConfig | null;
+  /** Visitor country (edge header) — decides whether a cookie banner is needed. */
+  visitorCountry?: string;
 }
 
 export const ssrSite = createServerFn({ method: "GET", strict: false }).handler(
   async (): Promise<SiteConfig> => {
-    const { brand, cookie, preview, origin, path } = reqBrandCookie();
+    const { brand, cookie, preview, origin, path, country } = reqBrandCookie();
     const o = origin || "";
     const p = path || "/";
     const qs = preview ? `?preview=${encodeURIComponent(preview)}` : "";
+    // Tracking config is fetched alongside the site and FAILS SOFT to "off":
+    // an ad-settings hiccup must never take the storefront down.
+    const trackingP = api
+      .get<TrackingConfig>("/api/public/tracking-config?surface=website", { brand })
+      .catch(() => null);
     try {
-      const site = await api.get<SiteConfig>(
-        `/api/public/storefront/site${qs}`,
-        { brand, cookie },
-      );
-      return { ...site, brand, seo: resolveSeo(site, o, p) };
+      const [site, tracking] = await Promise.all([
+        api.get<SiteConfig>(`/api/public/storefront/site${qs}`, { brand, cookie }),
+        trackingP,
+      ]);
+      return {
+        ...site,
+        brand,
+        seo: resolveSeo(site, o, p),
+        tracking,
+        visitorCountry: country,
+      };
     } catch {
       return {
         brand,
         seo: { origin: o, path: p, pageTitle: "", pageDescription: "", pageImage: "" },
+        tracking: await trackingP,
+        visitorCountry: country,
       };
     }
   },

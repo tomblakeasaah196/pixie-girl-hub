@@ -8,10 +8,11 @@ import { useConsentStore } from "@/lib/consent-store";
 
 export function MetaPixel({
   pixelId,
-  isEu,
+  consentRequired,
 }: {
   pixelId: string;
-  isEu: boolean;
+  /** This visitor must opt in before the pixel loads (see layout.tsx). */
+  consentRequired: boolean;
 }) {
   const consent = useConsentStore((s) => s.status);
   const pathname = usePathname();
@@ -22,7 +23,7 @@ export function MetaPixel({
     setMounted(true);
   }, []);
 
-  const allowed = !isEu || consent === "accepted";
+  const allowed = !consentRequired || consent === "accepted";
 
   useEffect(() => {
     if (!allowed) return;
@@ -33,7 +34,7 @@ export function MetaPixel({
     fbTrack("PageView");
   }, [pathname, allowed]);
 
-  if (isEu && (!mounted || consent !== "accepted")) return null;
+  if (consentRequired && (!mounted || consent !== "accepted")) return null;
 
   return (
     <>

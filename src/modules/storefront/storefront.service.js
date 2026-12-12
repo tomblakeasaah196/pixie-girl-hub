@@ -39,6 +39,7 @@ const { NotFoundError, AppError } = require("../../utils/errors");
 const { logger } = require("../../config/logger");
 const jwt = require("jsonwebtoken");
 const { config } = require("../../config/env");
+const brandTracking = require("../brand_tracking/tracking.service");
 
 const SYSTEM_USER = { user_id: null };
 
@@ -1720,7 +1721,13 @@ async function resolveCartToOrderLines({ brand, items }) {
  * catalogue_config.usd_fx_rate, marks the cart converted, and returns a payment
  * link. Prices are NEVER trusted from the client.
  */
-async function checkout({ brand, cart_id, sessionCustomerId = null, input = {} }) {
+async function checkout({
+  brand,
+  cart_id,
+  sessionCustomerId = null,
+  input = {},
+  request_meta = {},
+}) {
   const cart = await cartRepo.findCartById({ id: cart_id });
   if (!cart || cart.business !== brand || cart.status !== "active")
     throw new NotFoundError("Cart");
@@ -2151,6 +2158,19 @@ async function checkout({ brand, cart_id, sessionCustomerId = null, input = {} }
     });
   } catch (err) {
     logger.warn({ err, cart_id }, "cart convert flag skipped");
+  }
+
+  // 6b. Ad signals captured with the checkout (consent-gated by the client;
+  //     stored only when server-side tracking is on). Best-effort — never
+  //     affects the order. The order.paid subscriber reads this later.
+  if (input.tracking) {
+    await brandTracking.recordCheckoutAttribution({
+      brand,
+      order_id: order.order_id,
+      tracking: input.tracking,
+      ip: request_meta.ip,
+      user_agent: request_meta.user_agent,
+    });
   }
 
   // 7. Initiate payment on the SETTLEMENT currency, on Nomba — the only

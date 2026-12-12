@@ -380,7 +380,14 @@ export function TrackingModal({ open, onClose }: { open: boolean; onClose: () =>
                     id="trk-token"
                     className={cn(inputCls, "font-mono")}
                     type="password"
-                    autoComplete="off"
+                    name="capi-access-token"
+                    // "new-password" is the one value Chrome honours for password-type
+                    // boxes — "off" is ignored, and the browser then drops a saved login
+                    // password in here, which the API rejects as too short.
+                    autoComplete="new-password"
+                    data-1p-ignore
+                    data-lpignore="true"
+                    data-form-type="other"
                     placeholder={clearToken ? "Saving will remove the token" : "Paste a new token"}
                     value={token}
                     disabled={!canEdit}

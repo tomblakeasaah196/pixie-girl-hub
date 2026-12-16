@@ -60,6 +60,12 @@ interface AuthState {
    * "denied" screen in the window between login and grants arriving.
    */
   permissionsLoaded: boolean;
+  /**
+   * True when the last `loadPermissions()` FAILED and left a non-CEO with no
+   * grants at all. The route guard then shows "couldn't load — retry", never
+   * "No access": an empty list we failed to fetch is not a denial.
+   */
+  permissionsError: boolean;
   setSession: (u: AuthUser) => void;
   signOut: () => Promise<void>;
   /** Restore a session on app boot using the refresh cookie. Idempotent. */
@@ -126,6 +132,47 @@ export function toUser(u: AuthUser): User {
   };
 }
 
+/**
+ * The business to put a non-CEO in when `activeKey` is one they may not work
+ * in — their home business if they hold it, else their first — or null when
+ * `activeKey` is fine. CEOs (every business) and profiles with no business
+ * list (nothing to check against) are never moved. Mirrors the API's
+ * brand-context rule, which refuses every call under a business the user
+ * isn't granted.
+ */
+export function correctedBusinessKey(
+  user: Pick<User, "isCeo" | "availableBusinesses" | "defaultBusinessKey">,
+  activeKey: string | null | undefined,
+): string | null {
+  if (user.isCeo) return null;
+  const allowed = user.availableBusinesses ?? [];
+  if (allowed.length === 0) return null;
+  if (activeKey && allowed.includes(activeKey)) return null;
+  return user.defaultBusinessKey && allowed.includes(user.defaultBusinessKey)
+    ? user.defaultBusinessKey
+    : allowed[0];
+}
+
+/**
+ * The business to open right after a sign-in. Everyone starts in their home
+ * business — but only if they may work there (a home business they hold no
+ * grant for used to strand them on refused calls), else their first granted
+ * one. CEOs have no grants list (they see every business), so they fall back
+ * to whatever is already active rather than leaving X-Brand-Context unset.
+ */
+export function signInBusinessKey(
+  user: Pick<User, "isCeo" | "availableBusinesses" | "defaultBusinessKey">,
+  activeKey: string | null | undefined,
+): string | null {
+  const allowed = user.availableBusinesses ?? [];
+  if (user.isCeo || allowed.length === 0) {
+    return user.defaultBusinessKey ?? allowed[0] ?? activeKey ?? null;
+  }
+  return user.defaultBusinessKey && allowed.includes(user.defaultBusinessKey)
+    ? user.defaultBusinessKey
+    : allowed[0];
+}
+
 let bootstrapPromise: Promise<void> | null = null;
 
 export const useAuthStore = create<AuthState>()(
@@ -134,22 +181,27 @@ export const useAuthStore = create<AuthState>()(
       user: null,
       status: "unknown",
       permissionsLoaded: false,
+      permissionsError: false,
       setSession: (u) => {
         const user = toUser(u);
-        set({ user, status: "authed" });
+        // The fresh profile carries no grants yet (toUser leaves them empty
+        // until loadPermissions resolves). Mark them unresolved, or the route
+        // guard reads "loaded + empty" and shows "No access" on every module.
+        set({
+          user,
+          status: "authed",
+          permissionsLoaded: false,
+          permissionsError: false,
+        });
         // A fresh password/PIN check just succeeded — any prior lock
         // (refresh-cookie-only revival is disabled while it's set) is over.
         clearSessionLock();
 
         // Ensure the business context is set immediately after login
-        // so X-Brand-Context is present on the very first API call. CEOs
-        // have no explicit default (they see every brand) — fall back to
-        // whatever's already active rather than leaving it unset, which
-        // would otherwise leave X-Brand-Context permanently absent until
-        // the user manually switches brand at least once.
+        // so X-Brand-Context is present on the very first API call — and
+        // that it is a business this user may work in (see signInBusinessKey).
         const { activeKey, setActive } = useBusinessStore.getState();
-        const defaultKey =
-          user.defaultBusinessKey ?? user.availableBusinesses[0] ?? activeKey;
+        const defaultKey = signInBusinessKey(user, activeKey);
         if (defaultKey) {
           setActive(defaultKey);
         }
@@ -164,16 +216,29 @@ export const useAuthStore = create<AuthState>()(
       signOut: async () => {
         await apiLogout();
         clearSessionLock();
-        set({ user: null, status: "anon", permissionsLoaded: false });
+        set({
+          user: null,
+          status: "anon",
+          permissionsLoaded: false,
+          permissionsError: false,
+        });
       },
       loadPermissions: async () => {
         const user = get().user;
         if (!user) return;
         // CEO already has ["*"] — no need to fetch; grants are "resolved".
         if (user.isCeo) {
-          set({ permissionsLoaded: true });
+          set({ permissionsLoaded: true, permissionsError: false });
           return;
         }
+        // A device can hold a business this user may not work in (an older
+        // build's switcher offered every business to everyone; a shared
+        // phone keeps the last person's). Under it EVERY call — this one
+        // included — is refused with BRAND_ACCESS_DENIED, so move back to a
+        // business they can use before asking for anything.
+        const { activeKey, setActive } = useBusinessStore.getState();
+        const corrected = correctedBusinessKey(user, activeKey);
+        if (corrected) setActive(corrected);
         try {
           const grants = await fetchMyPermissions();
           // CEO synthetic grant from backend: [{module:"*",action:"*"}]
@@ -199,15 +264,26 @@ export const useAuthStore = create<AuthState>()(
                 permissionScopes[key] = nextScope;
             }
           }
+          // Re-read: a sign-in may have replaced the profile while we waited.
+          const latest = get().user;
+          if (!latest || latest.id !== user.id) return;
           set({
-            user: { ...user, permissions, permissionScopes },
+            user: { ...latest, permissions, permissionScopes },
             permissionsLoaded: true,
+            permissionsError: false,
           });
         } catch {
-          // Non-fatal: keep whatever permissions the user already has, but
-          // mark resolved so the UI stops waiting (nav/guard fall back to the
-          // grants in hand; the API still enforces every call).
-          set({ permissionsLoaded: true });
+          // Keep whatever permissions the user already has and mark resolved
+          // so the UI stops waiting (nav/guard fall back to the grants in
+          // hand; the API still enforces every call). If that leaves them
+          // with NO grants, the failure is ours, not theirs: flag it so the
+          // guard offers a retry instead of a misleading "No access".
+          const latest = get().user;
+          set({
+            permissionsLoaded: true,
+            permissionsError:
+              !!latest && !latest.isCeo && latest.permissions.length === 0,
+          });
         }
       },
       bootstrap: async () => {

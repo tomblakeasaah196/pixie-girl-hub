@@ -24,7 +24,7 @@ import {
   type AuthUser,
 } from "@/lib/auth-api";
 import { checkPassword, PASSWORD_RULE_TEXT } from "@/lib/password";
-import { useAuthStore } from "@/stores/auth";
+import { useAuthStore, signInBusinessKey } from "@/stores/auth";
 import { useBusinessStore } from "@/stores/business";
 import type { LoginToggles } from "@/lib/branding";
 import { postSignInTarget } from "@/lib/return-to";
@@ -160,8 +160,16 @@ export function AuthModal({
     // the picker; RequireAuth switches to it before the page renders.
     const target = postSignInTarget();
     if (!multi) {
-      const key =
-        user.default_business_key || user.available_businesses?.[0] || null;
+      // Never their home business when they hold no grant there — every
+      // call would be refused (signInBusinessKey prefers a granted one).
+      const key = signInBusinessKey(
+        {
+          isCeo: user.is_ceo,
+          availableBusinesses: user.available_businesses ?? [],
+          defaultBusinessKey: user.default_business_key ?? null,
+        },
+        null,
+      );
       if (key) setActiveBusiness(key);
       // Brand context is now set in localStorage — safe to fetch permissions.
       loadPermissions().catch(() => {});

@@ -225,11 +225,15 @@ async function request<T>(path: string, opts: Options = {}): Promise<T> {
   const base = scope === "public" ? `${API_ROOT}/public` : API_BASE;
   const url = `${base}${path}`;
   // Auth routes are excluded from silent-refresh-and-retry (a 401 from
-  // login/refresh IS the failure) — except heartbeat, which is an ordinary
-  // authed call that just happens to live under /auth/: its 401 must run
-  // the refresh machinery so an idle-expired session locks the screen.
+  // login/refresh IS the failure) — except the ordinary authed calls that
+  // just happen to live under /auth/: heartbeat (its 401 must run the refresh
+  // machinery so an idle-expired session locks the screen) and the grants
+  // fetch (an expired token there used to leave the user with NO grants —
+  // "No access" on every module — until a full reload).
   const isAuthRoute =
-    path.startsWith("/auth/") && path !== "/auth/heartbeat";
+    path.startsWith("/auth/") &&
+    path !== "/auth/heartbeat" &&
+    path !== "/auth/me/permissions";
 
   const headers: Record<string, string> = { Accept: "application/json" };
   if (body !== undefined) headers["Content-Type"] = "application/json";

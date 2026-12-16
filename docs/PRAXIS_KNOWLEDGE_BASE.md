@@ -67,8 +67,15 @@ in **Org & Workflow** (`/org-workflow`) or **IAM & Security** (`/iam-security/us
 ### 2.2 The business switcher (top-left)
 The chip showing the current business (e.g. "Faitlyn Hair") is a dropdown.
 Click it to switch between **Pixie Girl Global** and **Faitlyn Hair**. Every
-list, KPI, and total on screen re-loads for the business you pick. If you can
-only access one business, there's nothing to switch.
+list, KPI, and total on screen re-loads for the business you pick. The
+dropdown only lists the businesses you can access; if you can only access one,
+the chip just shows it and there's nothing to switch.
+
+If a module shows **"We couldn't load your access … Retry"**, the Hub failed to
+fetch your permissions (usually a weak connection or an expired session). That
+is not a denial: tap **Retry**, or sign out and back in. **"No access"** is the
+real denial, and only an administrator can change it, in Org & Workflow →
+Permissions.
 
 ### 2.3 The top bar
 - **Search Hub… (⌘K / Ctrl-K)** — the global command palette. See §2.4.

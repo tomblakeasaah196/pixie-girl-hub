@@ -4,7 +4,7 @@ import { useQueryClient } from "@tanstack/react-query";
 import { cn } from "@/lib/cn";
 import { moduleForPath, moduleIsPermitted } from "@/lib/modules";
 import { useAuthStore } from "@/stores/auth";
-import { DeniedState } from "@/components/ui/controls";
+import { DeniedState, ErrorState } from "@/components/ui/controls";
 import { useUiStore } from "@/stores/ui";
 import { useIsDesktop } from "@/hooks/useMediaQuery";
 import { useRealtimeInvalidation } from "@/hooks/useRealtimeInvalidation";
@@ -68,6 +68,8 @@ function GuardedOutlet() {
   const can = useAuthStore((s) => s.can);
   const isCeo = useAuthStore((s) => s.user?.isCeo);
   const permissionsLoaded = useAuthStore((s) => s.permissionsLoaded);
+  const permissionsError = useAuthStore((s) => s.permissionsError);
+  const loadPermissions = useAuthStore((s) => s.loadPermissions);
   const mod = moduleForPath(pathname);
 
   const blocked =
@@ -75,6 +77,20 @@ function GuardedOutlet() {
     permissionsLoaded &&
     mod !== undefined &&
     !moduleIsPermitted(mod, can);
+
+  if (blocked && permissionsError) {
+    // We failed to FETCH the grants (network, expired session, wrong
+    // business) — that is not a denial. Saying "No access" here sent staff
+    // to an admin over a grant they actually held.
+    return (
+      <ErrorState
+        message={`We couldn't load your access to ${mod!.label}. Check your connection and try again.`}
+        onRetry={() => {
+          void loadPermissions();
+        }}
+      />
+    );
+  }
 
   if (blocked) {
     return (

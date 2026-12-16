@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { ChevronDown, Check } from "lucide-react";
 import { cn } from "@/lib/cn";
 import {
@@ -8,16 +8,30 @@ import {
 } from "@/stores/business";
 import { useUiStore } from "@/stores/ui";
 import { useQueryClient } from "@tanstack/react-query";
+import { useAuthStore } from "@/stores/auth";
+import { canUseBusiness } from "@/hooks/useBusinessLink";
 
 /**
  * Business switcher — logo + name only (canon §3.1). Glass dropdown.
  * NO "all businesses": entities have separate data; only the Dashboard
  * aggregates. With ≤2 businesses a click could simply toggle; we use the
  * dropdown so the pattern scales to 3+.
+ *
+ * Lists ONLY the businesses this user may work in (canUseBusiness — the
+ * API's brand-context rule). It used to list every business to everyone: a
+ * single-business stylist could tap the other one and land on "No access"
+ * on every screen, with nothing telling her why. With one business there is
+ * nothing to switch to, so the chip shows the business and opens nothing.
  */
 export function BusinessSwitcher({ collapsed }: { collapsed: boolean }) {
   const active = useActiveBusiness();
-  const businesses = useBusinesses();
+  const allBusinesses = useBusinesses();
+  const user = useAuthStore((s) => s.user);
+  const businesses = useMemo(
+    () => allBusinesses.filter((b) => canUseBusiness(b.key, user, allBusinesses)),
+    [allBusinesses, user],
+  );
+  const canSwitch = businesses.length > 1;
   const setActive = useBusinessStore((s) => s.setActive);
   const setSwitchingToBiz = useUiStore((s) => s.setSwitchingToBiz);
   const queryClient = useQueryClient();
@@ -58,9 +72,15 @@ export function BusinessSwitcher({ collapsed }: { collapsed: boolean }) {
     <div className="relative px-[14px] pt-[14px] pb-1.5" ref={ref}>
       {!collapsed && <div className="micro mb-2 ml-0.5">Business</div>}
       <button
-        onClick={() => setOpen((o) => !o)}
+        onClick={() => canSwitch && setOpen((o) => !o)}
+        disabled={!canSwitch}
+        aria-haspopup={canSwitch ? "listbox" : undefined}
+        aria-expanded={canSwitch ? open : undefined}
         className={cn(
-          "w-full flex items-center gap-[11px] p-[10px_11px] rounded-[13px] bg-text-primary/[0.04] border border-line transition-all hover:bg-text-primary/[0.07] hover:border-accent/35 text-left",
+          "w-full flex items-center gap-[11px] p-[10px_11px] rounded-[13px] bg-text-primary/[0.04] border border-line transition-all text-left",
+          canSwitch
+            ? "hover:bg-text-primary/[0.07] hover:border-accent/35"
+            : "cursor-default",
           collapsed && "justify-center p-[9px]",
         )}
       >
@@ -70,17 +90,19 @@ export function BusinessSwitcher({ collapsed }: { collapsed: boolean }) {
             <span className="flex-1 min-w-0 font-semibold text-sm truncate">
               {active.name}
             </span>
-            <ChevronDown
-              className={cn(
-                "w-[15px] text-text-faint transition-transform",
-                open && "rotate-180",
-              )}
-            />
+            {canSwitch && (
+              <ChevronDown
+                className={cn(
+                  "w-[15px] text-text-faint transition-transform",
+                  open && "rotate-180",
+                )}
+              />
+            )}
           </>
         )}
       </button>
 
-      {open && (
+      {open && canSwitch && (
         <div
           className={cn(
             "absolute z-[60] mt-1.5 p-1.5 rounded-[14px] dropglass animate-fade-in",

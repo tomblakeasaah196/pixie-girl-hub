@@ -12,11 +12,12 @@ import {
   Menu,
   MessageCircle,
   Moon,
+  Search,
   ShoppingBag,
   Sun,
   X,
 } from "lucide-react";
-import { useCartCount, useCurrency, openCart, openHelp } from "@/lib/useStore";
+import { useCartCount, useCurrency, openCart, openHelp, openSearch } from "@/lib/useStore";
 import { PromoBar } from "./PromoBar";
 import { SaleBanner } from "./SaleBanner";
 import { BrandLogo } from "./BrandLogo";
@@ -40,8 +41,9 @@ let referralCodeCache: string | null | undefined;
  *  - Desktop: grouped nav either side of the logo — Shop ▾ (browse modes),
  *    Services, Maison ▾ (our story / journal) on the left; Contact / Sign in /
  *    Bag on the right. Glass dropdowns, active-link underline.
- *  - Mobile: ☰ (left) · larger centred logo · Bag (right); ☰ opens a
+ *  - Mobile: ☰ (left) · larger centred logo · Search + Bag (right); ☰ opens a
  *    full-screen glass drawer with big serif links (Shop & Maison expand).
+ *  - Search (magnifier, every page) opens the site-wide SearchOverlay.
  *  - Hides on scroll-down / reappears on scroll-up, and the logo shrinks once
  *    you scroll past the hero. Entrance stagger plays once, after the preloader.
  */
@@ -252,6 +254,18 @@ export function SiteHeader() {
                 className="hidden md:flex gap-6 text-[0.7rem] tracking-[0.32em] uppercase text-cream/85 items-center"
               >
                 <motion.div variants={item}>
+                  <button
+                    type="button"
+                    onClick={openSearch}
+                    aria-label="Search products"
+                    aria-keyshortcuts="/ Control+K Meta+K"
+                    className="inline-flex items-center gap-2 uppercase tracking-[0.32em] hover:text-taupe transition-colors"
+                  >
+                    <Search size={14} strokeWidth={1.75} aria-hidden="true" />
+                    Search
+                  </button>
+                </motion.div>
+                <motion.div variants={item}>
                   <Link to="/contact" className="hover:text-taupe transition-colors">Contact</Link>
                 </motion.div>
                 <motion.div variants={item}>
@@ -263,19 +277,29 @@ export function SiteHeader() {
                   </button>
                 </motion.div>
               </motion.nav>
-              <button
-                type="button"
-                onClick={openCart}
-                aria-label={`Bag, ${count} item${count === 1 ? "" : "s"}`}
-                className="md:hidden relative grid h-10 w-10 place-items-center text-cream"
-              >
-                <ShoppingBag size={20} strokeWidth={1.5} />
-                {count > 0 ? (
-                  <span className="absolute right-0 top-0.5 grid h-4 min-w-4 place-items-center rounded-full bg-taupe px-1 text-[0.58rem] font-semibold text-ink">
-                    {count}
-                  </span>
-                ) : null}
-              </button>
+              <div className="md:hidden -mr-2 flex items-center">
+                <button
+                  type="button"
+                  onClick={openSearch}
+                  aria-label="Search products"
+                  className="grid h-11 w-11 place-items-center text-cream"
+                >
+                  <Search size={20} strokeWidth={1.5} />
+                </button>
+                <button
+                  type="button"
+                  onClick={openCart}
+                  aria-label={`Bag, ${count} item${count === 1 ? "" : "s"}`}
+                  className="relative grid h-11 w-11 place-items-center text-cream"
+                >
+                  <ShoppingBag size={20} strokeWidth={1.5} />
+                  {count > 0 ? (
+                    <span className="absolute right-0 top-0.5 grid h-4 min-w-4 place-items-center rounded-full bg-taupe px-1 text-[0.58rem] font-semibold text-ink">
+                      {count}
+                    </span>
+                  ) : null}
+                </button>
+              </div>
             </div>
           </div>
         </div>
@@ -502,6 +526,18 @@ function MobileDrawer({
             </div>
 
             <nav className="flex-1 overflow-y-auto px-6 py-7">
+              {/* Search — the first thing in the menu, styled as a field */}
+              <button
+                type="button"
+                onClick={() => {
+                  onClose();
+                  openSearch();
+                }}
+                className="mb-5 flex w-full items-center gap-3 rounded-full border border-taupe/30 bg-cream/[0.04] px-5 py-3.5 text-left text-sm text-cream/55 transition-colors hover:border-taupe"
+              >
+                <Search size={17} strokeWidth={1.6} className="text-taupe" aria-hidden="true" />
+                Search wigs, styles or colours
+              </button>
               {/* Home — the logo already links home, but the mobile menu needs
                   an explicit entry too. Skipped only if the published nav
                   already defines its own Home link (so it never duplicates). */}

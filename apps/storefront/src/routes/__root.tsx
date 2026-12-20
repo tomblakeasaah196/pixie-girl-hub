@@ -21,6 +21,7 @@ import { CartDrawer } from "@/components/site/CartDrawer";
 import { FloatingToolbar } from "@/components/site/FloatingToolbar";
 import { ConciergeDock } from "@/components/site/ConciergeDock";
 import { HelpGuide } from "@/components/site/HelpGuide";
+import { SearchOverlay } from "@/components/site/SearchOverlay";
 import { CustomCursor } from "@/components/site/CustomCursor";
 import { SiteConfigProvider, type StudioPage } from "@/lib/site-config";
 import { resolveToolbar } from "@/lib/toolbar";
@@ -290,6 +291,7 @@ function RootComponent() {
         <CartDrawer />
         {immersive ? null : <StudioPopups />}
         {immersive ? null : <HelpGuide />}
+        {immersive ? null : <SearchOverlay />}
         <CustomCursor />
         <Toaster position="bottom-center" theme="dark" />
       </SiteConfigProvider>

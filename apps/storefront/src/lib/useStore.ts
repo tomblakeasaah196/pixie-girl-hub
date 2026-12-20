@@ -101,6 +101,55 @@ export function useHelpOpen(): { open: boolean; setOpen: (o: boolean) => void } 
   return { open, setOpen };
 }
 
+const SEARCH_OPEN_EVENT = "sf:search-open";
+
+// The element focused when search opened, so closing hands focus back to it.
+let searchReturnFocus: HTMLElement | null = null;
+
+/** Read-and-clear the element to refocus when the search panel closes. */
+export function takeSearchReturnFocus(): HTMLElement | null {
+  const el = searchReturnFocus;
+  searchReturnFocus = null;
+  return el;
+}
+
+/** Open the site-wide product search panel from anywhere (header icon, drawer). */
+export function openSearch() {
+  if (typeof window === "undefined") return;
+  const active = document.activeElement;
+  searchReturnFocus = active instanceof HTMLElement && active !== document.body ? active : null;
+  // iOS Safari raises the keyboard only for a focus() made inside the tap
+  // itself. The panel's input mounts a frame later, so focus a throwaway
+  // input synchronously here; the panel then moves focus to its own field
+  // and the keyboard stays up — the shopper can type immediately.
+  try {
+    const proxy = document.createElement("input");
+    proxy.setAttribute("aria-hidden", "true");
+    proxy.tabIndex = -1;
+    proxy.style.cssText =
+      "position:fixed;top:0;left:0;width:1px;height:1px;opacity:0;font-size:16px;pointer-events:none;";
+    document.body.appendChild(proxy);
+    proxy.focus({ preventScroll: true });
+    window.setTimeout(() => proxy.remove(), 800);
+  } catch {
+    /* no DOM focus available — the panel still focuses its input */
+  }
+  window.dispatchEvent(new CustomEvent(SEARCH_OPEN_EVENT, { detail: true }));
+}
+
+/** Shared open state for the search panel — event-backed so any trigger syncs. */
+export function useSearchOpen(): { open: boolean; setOpen: (o: boolean) => void } {
+  const [open, setOpenState] = useState(false);
+  useEffect(() => {
+    const h = (e: Event) => setOpenState(Boolean((e as CustomEvent).detail));
+    window.addEventListener(SEARCH_OPEN_EVENT, h);
+    return () => window.removeEventListener(SEARCH_OPEN_EVENT, h);
+  }, []);
+  const setOpen = (o: boolean) =>
+    window.dispatchEvent(new CustomEvent(SEARCH_OPEN_EVENT, { detail: o }));
+  return { open, setOpen };
+}
+
 /**
  * Reads the customer referral code that was captured from a `?ref=` on any
  * page load (see useReferralCapture, mounted in the root shell). Returns the
